@@ -31,6 +31,12 @@ typedef struct {
  uint32_t video_context;
  unsigned sysmgr_pid;
  unsigned family[PATCH_CAPACITY];
+ /* A third accepted live value per word (a kept 15 kHz preset), so a later
+  * test can rewrite it without a reboot. has_alt[i]==0: none. */
+ uint64_t alt[PATCH_CAPACITY];
+ unsigned char has_alt[PATCH_CAPACITY];
+ /* 1 when the preset patch sites were verified (presets usable). */
+ int presets_ready;
  /* Words in the transaction: PATCH_WORDS plus accepted aux targets. */
  int words;
  int aux_count;
@@ -75,6 +81,9 @@ int patch_set_meta1(patch_context *,uint64_t word);
 int patch_set_aux(patch_context *,uint32_t va,uint64_t value);
 /* Full raster override; vertical fields must equal the proven 240p raster. */
 int patch_set_raster(patch_context *,const uint64_t words[7]);
+/* SNES 256 width preset (5 ticks/pixel, window end 2879, scanout +288 B)
+ * for NTSC 240p (pal=0) or PAL 288p (pal=1). 0 ok, -1 refused. */
+int patch_set_snes_width(patch_context *,int pal);
 /* Resolve ordinary service RAM through the current protection-page list.
  * Read-only discovery; callers must validate their own complete record identity. */
 int patch_map_targets(patch_context *,const uint32_t *,uint64_t *,unsigned);

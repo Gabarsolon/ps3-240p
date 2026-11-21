@@ -191,24 +191,9 @@ static int clock_preset;
 static int apply_clock_preset(void)
 {
  if(clock_preset!=CLOCK_PRESET_SNES&&clock_preset!=CLOCK_PRESET_SNES_PAL)return 0;
- /* PAL 288p: same pixel width (54 MHz, 5 ticks), PAL metadata/family. */
- patch.meta1_pal=patch.aux_family=clock_preset==CLOCK_PRESET_SNES_PAL;
- static const struct {uint32_t va;uint64_t value;} snes[]={
-  {0x80002dc0u,UINT64_C(0x3b800b3f69490001)},
-  {0x00224928u,UINT64_C(0x801d000430000120)},
-  {0x00224b80u,UINT64_C(0x801d000430000120)},
-  {0x00224b98u,UINT64_C(0x817d0004316b0120)},
-  {0x002250f8u,UINT64_C(0x314a0120e9029020)},
-  {0x00225170u,UINT64_C(0x8009001430000120)},
-  {0x00225220u,UINT64_C(0x4bfffe4c314a0120)},
-  {0x00225238u,UINT64_C(0x800b000430000120)}};
- int bad=patch_set_meta1(&patch,UINT64_C(0x0000000500000e11));
- for(unsigned i=0;!bad&&i<sizeof(snes)/sizeof(snes[0]);i++)bad=patch_set_aux(&patch,snes[i].va,snes[i].value);
- if(bad){
-  patch.meta1_override=0;patch.aux_count=0;
-  app_log("SNES width preset refused");return -1;
- }
- app_log("SNES width preset ACTIVE (%s): 5 ticks/pixel, window end 2879, scanout +288 bytes",patch.meta1_pal?"PAL 288p":"NTSC 240p");
+ int pal=clock_preset==CLOCK_PRESET_SNES_PAL;
+ if(patch_set_snes_width(&patch,pal)){app_log("SNES width preset refused");return -1;}
+ app_log("SNES width preset ACTIVE (%s): 5 ticks/pixel, window end 2879, scanout +288 bytes",pal?"PAL 288p":"NTSC 240p");
  return 0;
 }
 /* Experiment: /dev_hdd0/tmp/240p_hclock_exp.txt holds two hex words (raster
@@ -1509,7 +1494,7 @@ static void resolutions_menu(void)
    "About these resolutions",
    "Back"};
   const int count=(int)(sizeof(options)/sizeof(options[0]));
-  ui_view v={0};v.title="15 kHz resolutions";v.items=options;v.count=count;v.selected=selected;v.page=-1;
+  ui_view v={0};v.title="15 kHz resolutions (SNES / Mega Drive)";v.items=options;v.count=count;v.selected=selected;v.page=-1;
   if(frame(&v))break;
   unsigned key=input();
   if(key&CIRCLE)break;
@@ -1610,7 +1595,7 @@ int main(void)
   "Enable 288p 50Hz + background enforcer",
   "Stock 480i 60Hz + save boot default",
   "Stock 576i 50Hz + save boot default",
-  "15 kHz resolutions (SNES width)",
+  "15 kHz resolutions (SNES / Mega Drive)",
   "Output / diagnostics",
   "Geometry pattern (measure crop)",
   "Gamma / shadow correction",

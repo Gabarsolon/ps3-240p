@@ -53,6 +53,8 @@ int patch_map_targets(patch_context *c,const uint32_t *va,uint64_t *pa,unsigned 
  return 0;
 }
 static int patch_words(const patch_context *c){return c->words>PATCH_WORDS?c->words:PATCH_WORDS;}
+static int known(const patch_context *c,int i,uint64_t v)
+{return v==c->stock[i]||v==c->candidate[i]||(c->has_alt[i]&&v==c->alt[i]);}
 int patch_set_hclock(patch_context *c,uint64_t w0,uint64_t w1)
 {
  /* Only the horizontal words may change; stay near the proven 15 kHz line:
@@ -93,6 +95,34 @@ static const struct {uint32_t va;uint64_t stock;int phys;} g_aux_whitelist[PATCH
  {0x00225170u,UINT64_C(0x800900147c0006ac),1},
  {0x00225220u,UINT64_C(0x4bfffe4c7c0006ac),1},
  {0x00225238u,UINT64_C(0x800b00047c0006ac),1}};
+/* SNES width preset values (owner-confirmed on CRT, experiment F). The
+ * metadata word applies to the family's profiles; the code words are shared. */
+#define SNES_META1 UINT64_C(0x0000000500000e11)
+static const struct {uint32_t va;uint64_t value;} g_snes_preset[]={
+ {0x80002dc0u,UINT64_C(0x3b800b3f69490001)},
+ {0x00224928u,UINT64_C(0x801d000430000120)},
+ {0x00224b80u,UINT64_C(0x801d000430000120)},
+ {0x00224b98u,UINT64_C(0x817d0004316b0120)},
+ {0x002250f8u,UINT64_C(0x314a0120e9029020)},
+ {0x00225170u,UINT64_C(0x8009001430000120)},
+ {0x00225220u,UINT64_C(0x4bfffe4c314a0120)},
+ {0x00225238u,UINT64_C(0x800b000430000120)}};
+#define SNES_PRESET_WORDS ((int)(sizeof(g_snes_preset)/sizeof(g_snes_preset[0])))
+static int preset_value(uint32_t va,uint64_t *v)
+{
+ for(int i=0;i<SNES_PRESET_WORDS;i++)if(g_snes_preset[i].va==va){*v=g_snes_preset[i].value;return 1;}
+ return 0;
+}
+int patch_set_aux(patch_context *c,uint32_t va,uint64_t value);
+int patch_set_snes_width(patch_context *c,int pal)
+{
+ c->meta1_pal=c->aux_family=pal?1:0;
+ if(patch_set_meta1(c,SNES_META1))return -1;
+ for(int i=0;i<SNES_PRESET_WORDS;i++)if(patch_set_aux(c,g_snes_preset[i].va,g_snes_preset[i].value)){
+  c->meta1_override=0;c->aux_count=0;return -1;
+ }
+ return 0;
+}
 int patch_set_aux(patch_context *c,uint32_t va,uint64_t value)
 {
  if(c->aux_count>=PATCH_AUX_MAX)return -1;
@@ -201,13 +231,43 @@ int patch_resolve(patch_context *c)
   if(j==1&&c->meta1_override&&c->meta1_pal)c->candidate[index]=c->meta1_word;
   c->family[index]=MODE_288P_PAL;
  }
- /* Aux experiment targets join the same verified transaction (family 0). */
- for(int a=0;a<c->aux_count;a++,index++){
-  int phys=0;c->stock[index]=0;
-  for(int k=0;k<PATCH_AUX_MAX;k++)if(g_aux_whitelist[k].va==c->aux_va[a]){c->stock[index]=g_aux_whitelist[k].stock;phys=g_aux_whitelist[k].phys;}
-  if(phys)c->address[index]=c->aux_va[a];
-  else if(translate(pages,count,c->aux_va[a],&c->address[index]))return fail(c,"Clock table page unavailable");
-  c->candidate[index]=c->aux_value[a];c->family[index]=c->aux_family?1u:0u;
+ /* A kept SNES-width preset leaves metadata word 1 at the preset value:
+  * accept it as a known state so another test can rewrite it. */
+ for(int p=0;p<4;p++){c->alt[p*10+1]=SNES_META1;c->has_alt[p*10+1]=1;}
+ c->alt[PAL_SPECIAL_META_INDEX+1]=SNES_META1;c->has_alt[PAL_SPECIAL_META_INDEX+1]=1;
+ /* Aux targets: requested ones, then every preset site not requested with
+  * stock as the target, so a test always restores a kept preset. A requested
+  * site with unknown bytes refuses; an implicit one is dropped (presets
+  * become unavailable, normal 240p/288p is unaffected). */
+ uint32_t vas[PATCH_AUX_MAX];uint64_t want[PATCH_AUX_MAX];int requested[PATCH_AUX_MAX],n=0;
+ for(int a=0;a<c->aux_count;a++){vas[n]=c->aux_va[a];want[n]=c->aux_value[a];requested[n++]=1;}
+ for(int i=0;i<SNES_PRESET_WORDS&&n<PATCH_AUX_MAX;i++){
+  int seen=0;for(int a=0;a<c->aux_count;a++)if(c->aux_va[a]==g_snes_preset[i].va)seen=1;
+  if(seen)continue;
+  vas[n]=g_snes_preset[i].va;want[n]=0;requested[n++]=0;
+ }
+ c->presets_ready=1;
+ for(int a=0;a<n;a++){
+  int phys=0,listed=0;uint64_t stock=0,alt=0;
+  for(int k=0;k<PATCH_AUX_MAX;k++)if(g_aux_whitelist[k].va==vas[a]){stock=g_aux_whitelist[k].stock;phys=g_aux_whitelist[k].phys;listed=1;}
+  if(!listed)return fail(c,"Experiment target not whitelisted");
+  uint64_t address=vas[a];
+  if(!phys&&translate(pages,count,vas[a],&address)){
+   if(requested[a])return fail(c,"Clock table page unavailable");
+   c->presets_ready=0;continue;
+  }
+  int has_alt=preset_value(vas[a],&alt);
+  uint64_t live=c->read(c->user,address);
+  if(live!=stock&&!(has_alt&&live==alt)&&!(requested[a]&&live==want[a])){
+   if(requested[a])return fail(c,"Experiment target bytes differ from verified 4.93 data; reboot first");
+   if(c->log)c->log("Preset site %08x unknown bytes %016llx; 15 kHz presets unavailable",vas[a],(unsigned long long)live);
+   c->presets_ready=0;continue;
+  }
+  c->address[index]=address;c->stock[index]=stock;
+  c->candidate[index]=requested[a]?want[a]:stock;
+  c->alt[index]=alt;c->has_alt[index]=(unsigned char)has_alt;
+  c->family[index]=requested[a]&&c->aux_family?1u:0u;
+  index++;
  }
  c->words=index;
  for(int i=0;i<c->words;i++)for(int j=0;j<i;j++)if(c->address[i]==c->address[j])
@@ -301,7 +361,7 @@ int patch_state(patch_context *c,int family)
  if(!c->ready||family<0||family>1)return STATE_UNKNOWN;
  for(int i=0;i<patch_words(c);i++){
   uint64_t v=read64(c,c->address[i]);
-  if(v!=c->stock[i]&&v!=c->candidate[i])return STATE_UNKNOWN;
+  if(!known(c,i,v))return STATE_UNKNOWN;
   if(c->family[i]==(unsigned)family){
    fam_stock&=v==c->stock[i];
    fam_patched&=v==c->candidate[i];
@@ -318,7 +378,7 @@ int patch_snapshot(patch_context *c)
   return fail(c,"Unknown timing bytes; no writes performed");
  for(int i=0;i<patch_words(c);i++){
   uint64_t v=read64(c,c->address[i]);
-  if(v!=c->stock[i]&&v!=c->candidate[i])return fail(c,"Timing changed during preflight");
+  if(!known(c,i,v))return fail(c,"Timing changed during preflight");
   c->saved[i]=v;
  }
  c->have_saved=1;return 0;
@@ -330,7 +390,7 @@ static int transaction(patch_context *c,const uint64_t *target)
  /* Full preflight precedes the first store. Never accept arbitrary bytes. */
  for(int i=0;i<words;i++){
   before[i]=read64(c,c->address[i]);
-  if(before[i]!=c->stock[i]&&before[i]!=c->candidate[i])return fail(c,"Unknown timing bytes; no writes performed");
+  if(!known(c,i,before[i]))return fail(c,"Unknown timing bytes; no writes performed");
  }
  for(int i=0;i<words;i++)if(before[i]!=target[i]){
   if(read64(c,c->address[i])!=before[i])goto rollback;

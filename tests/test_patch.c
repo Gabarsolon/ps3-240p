@@ -117,6 +117,32 @@ int main(void)
  assert(!patch_resolve(&c));
  assert(c.candidate[3]==UINT64_C(0x00000b3f00000e16)&&c.candidate[4]==UINT64_C(0x00000b9100000c8f));
  assert(c.candidate[5]==UINT64_C(0x000001df00000209)); /* untouched */
+
+ /* A kept SNES-width preset is a known state: the next normal test rewrites
+  * every preset site to stock and metadata word 1 to the normal candidate. */
+ {
+  static const uint32_t sites[8]={0x80002dc0u,0x224928u,0x224b80u,0x224b98u,0x2250f8u,0x225170u,0x225220u,0x225238u};
+  static const uint64_t stock[8]={UINT64_C(0x3b89ffff69490001),UINT64_C(0x801d00047c0006ac),UINT64_C(0x801d00047c0006ac),
+   UINT64_C(0x817d00047c0006ac),UINT64_C(0x7c0006ace9029020),UINT64_C(0x800900147c0006ac),UINT64_C(0x4bfffe4c7c0006ac),UINT64_C(0x800b00047c0006ac)};
+  static const uint64_t snes[8]={UINT64_C(0x3b800b3f69490001),UINT64_C(0x801d000430000120),UINT64_C(0x801d000430000120),
+   UINT64_C(0x817d0004316b0120),UINT64_C(0x314a0120e9029020),UINT64_C(0x8009001430000120),UINT64_C(0x4bfffe4c314a0120),UINT64_C(0x800b000430000120)};
+  uint64_t addr[8];
+  setup();
+  for(int i=0;i<8;i++){addr[i]=i?sites[i]:physical(sites[0]);put64(addr[i],stock[i]);}
+  assert(!patch_resolve(&c)&&c.presets_ready&&c.words==PATCH_WORDS+8);
+  uint64_t meta=c.address[1];
+  for(int i=0;i<8;i++)put64(addr[i],snes[i]);
+  put64(meta,UINT64_C(0x0000000500000e11));
+  memset(&c,0,sizeof(c));c.read=get;c.write=set;
+  assert(!patch_resolve(&c)&&patch_state(&c,0)==STATE_MIXED);
+  assert(!patch_apply(&c,0));
+  for(int i=0;i<8;i++)assert(get(NULL,addr[i])==stock[i]);
+  assert(get(NULL,meta)==UINT64_C(0x0000000400000b40));
+  /* Unknown bytes at an implicit site only disable presets. */
+  setup();for(int i=0;i<8;i++)put64(i?sites[i]:physical(sites[0]),stock[i]);put64(0x225238,1);
+  assert(!patch_resolve(&c)&&!c.presets_ready&&c.words==PATCH_WORDS+7);
+  assert(patch_set_snes_width(&c,0)==0);assert(patch_resolve(&c)==-1);
+ }
  /* Aux whitelist and full raster override. */
  setup();assert(patch_set_aux(&c,0x80039000u,1)==-1);
  assert(!patch_set_aux(&c,0x800394d8u,UINT64_C(0x0009010101010104)));
