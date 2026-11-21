@@ -140,7 +140,7 @@ int patch_resolve(patch_context *c)
    if(translate(pages,count,va,&c->address[index]))return fail(c,"Timing page unavailable/ambiguous");
    c->stock[index]=j<3?meta[j]:raster[j-3];
    uint64_t value=j<3?candidate_meta[j]:raster[j-3];
-   if(j==1&&!pal&&c->meta1_override)value=c->meta1_word;
+   if(j==1&&c->meta1_override&&pal==c->meta1_pal)value=c->meta1_word;
    if(j>=3&&j<=9){
     int w=j-3;uint64_t repl=candidate_raster[w];
     if(!pal&&c->raster_override)value=repl;
@@ -198,6 +198,7 @@ int patch_resolve(patch_context *c)
   if(translate(pages,count,va,&c->address[index]))return fail(c,"PAL special timing page unavailable");
   c->stock[index]=j<3?g_stock_pal_special_metadata[j]:g_stock_pal_special_raster[j-3];
   c->candidate[index]=j<3?g_patch_288p_metadata[j]:g_patch_288p_raster[j-3];
+  if(j==1&&c->meta1_override&&c->meta1_pal)c->candidate[index]=c->meta1_word;
   c->family[index]=MODE_288P_PAL;
  }
  /* Aux experiment targets join the same verified transaction (family 0). */
@@ -206,7 +207,7 @@ int patch_resolve(patch_context *c)
   for(int k=0;k<PATCH_AUX_MAX;k++)if(g_aux_whitelist[k].va==c->aux_va[a]){c->stock[index]=g_aux_whitelist[k].stock;phys=g_aux_whitelist[k].phys;}
   if(phys)c->address[index]=c->aux_va[a];
   else if(translate(pages,count,c->aux_va[a],&c->address[index]))return fail(c,"Clock table page unavailable");
-  c->candidate[index]=c->aux_value[a];c->family[index]=0;
+  c->candidate[index]=c->aux_value[a];c->family[index]=c->aux_family?1u:0u;
  }
  c->words=index;
  for(int i=0;i<c->words;i++)for(int j=0;j<i;j++)if(c->address[i]==c->address[j])

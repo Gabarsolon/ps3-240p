@@ -128,6 +128,13 @@ int main(void)
  setup();assert(!patch_set_meta1(&c,UINT64_C(0x0000000500000b40)));assert(!patch_resolve(&c));
  assert(c.candidate[1]==UINT64_C(0x0000000500000b40)&&c.candidate[0]==UINT64_C(0x426fc29f00000001)&&c.candidate[2]==UINT64_C(0x000001e000000000));
  setup();assert(patch_set_meta1(&c,UINT64_C(0x0000000900000b40))==-1);
+ /* PAL: profiles 3/4 and the PAL special record get word 1; NTSC untouched. */
+ setup();c.meta1_pal=1;assert(!patch_set_meta1(&c,UINT64_C(0x0000000500000e11)));assert(!patch_resolve(&c));
+ assert(c.candidate[21]==UINT64_C(0x0000000500000e11)&&c.candidate[31]==UINT64_C(0x0000000500000e11));
+ assert(c.candidate[PAL_SPECIAL_META_INDEX+1]==UINT64_C(0x0000000500000e11)&&c.candidate[1]==UINT64_C(0x0000000400000b40));
+ setup();c.aux_family=1;put64(0x224928,UINT64_C(0x801d00047c0006ac));
+ assert(!patch_set_aux(&c,0x00224928u,UINT64_C(0x801d000430000120)));assert(!patch_resolve(&c));
+ assert(c.words==PATCH_WORDS+1&&c.family[PATCH_WORDS]==1&&c.address[PATCH_WORDS]==0x224928);
  setup();assert(patch_set_meta1(&c,UINT64_C(0x0000000500001100))==-1);
  setup();assert(patch_set_hclock(&c,UINT64_C(0x00000b3f00001000),UINT64_C(0x00000b9100000c8f))==-1); /* total too large */
  setup();assert(patch_set_hclock(&c,UINT64_C(0x00000b3f00000e16),UINT64_C(0x00000b9100000e20))==-1);  /* sync past total */

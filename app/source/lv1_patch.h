@@ -54,6 +54,10 @@ typedef struct {
   * (high half = ticks per source pixel, low half = active ticks). */
  int meta1_override;
  uint64_t meta1_word;
+ /* 0 = override NTSC profiles 1/2, 1 = PAL profiles 3/4 + PAL special. */
+ int meta1_pal;
+ /* Family the aux targets belong to (0 NTSC 240p, 1 PAL 288p). */
+ int aux_family;
  /* 1 = request the experimental scaler code edits. This flag does not
   * establish that the edits executed or that hardware scaling is active. */
  int scaler_mode;

@@ -186,11 +186,13 @@ static int read_text(const char *path,char *buf,size_t capacity,size_t *len);
  *    ticks/5 >= 720; ticks != 720*5 enables the scaler)
  *  - sysmgr placement 0x80002dc0: window end fixed at 2879 (stock SD value)
  *  - LV1 flip paths: addic +0x120 before each display-start store */
-enum {CLOCK_PRESET_NONE,CLOCK_PRESET_SNES};
+enum {CLOCK_PRESET_NONE,CLOCK_PRESET_SNES,CLOCK_PRESET_SNES_PAL};
 static int clock_preset;
 static int apply_clock_preset(void)
 {
- if(clock_preset!=CLOCK_PRESET_SNES)return 0;
+ if(clock_preset!=CLOCK_PRESET_SNES&&clock_preset!=CLOCK_PRESET_SNES_PAL)return 0;
+ /* PAL 288p: same pixel width (54 MHz, 5 ticks), PAL metadata/family. */
+ patch.meta1_pal=patch.aux_family=clock_preset==CLOCK_PRESET_SNES_PAL;
  static const struct {uint32_t va;uint64_t value;} snes[]={
   {0x80002dc0u,UINT64_C(0x3b800b3f69490001)},
   {0x00224928u,UINT64_C(0x801d000430000120)},
@@ -206,7 +208,7 @@ static int apply_clock_preset(void)
   patch.meta1_override=0;patch.aux_count=0;
   app_log("SNES width preset refused");return -1;
  }
- app_log("SNES width preset ACTIVE: 5 ticks/pixel, window end 2879, scanout +288 bytes");
+ app_log("SNES width preset ACTIVE (%s): 5 ticks/pixel, window end 2879, scanout +288 bytes",patch.meta1_pal?"PAL 288p":"NTSC 240p");
  return 0;
 }
 /* Experiment: /dev_hdd0/tmp/240p_hclock_exp.txt holds two hex words (raster
@@ -1500,8 +1502,10 @@ static void resolutions_menu(void)
  int selected=0;
  while(!exiting){
   const char *options[]={
-   "Test SNES 256 width (15-second recovery)",
+   "Test SNES 256 width NTSC 240p (15-second recovery)",
+   "Test SNES 256 width PAL 288p (15-second recovery)",
    "Test standard 240p / Mega Drive 320",
+   "Test standard 288p / Mega Drive 320 PAL",
    "About these resolutions",
    "Back"};
   const int count=(int)(sizeof(options)/sizeof(options[0]));
@@ -1513,11 +1517,16 @@ static void resolutions_menu(void)
   if(key&DOWN)selected=(selected+1)%count;
   if(key&CROSS){
    if(selected==0){
-    status("SNES 256 width","Pixels become 1.25x wider (5 ticks each), the real SNES pixel width when an emulator draws at 2x (512 px). The left and right 72 px of the 720 framebuffer are cut, so this menu and the XMB lose their edges; a 2x SNES picture fits completely.\n\nNext: the picture changes. Press Cross within 15 seconds to keep it (it stays until reboot), or wait to restore.\n\nIn the emulator use integer scaling at 2x (512x448), centred. Reboot to return to normal. NTSC 240p only.");
+    status("SNES 256 width","Pixels become 1.25x wider (5 ticks each), the real SNES pixel width when an emulator draws at 2x (512 px). The left and right 72 px of the 720 framebuffer are cut, so this menu and the XMB lose their edges; a 2x SNES picture fits completely.\n\nNext: the picture changes. Press Cross within 15 seconds to keep it (it stays until reboot), or wait to restore.\n\nIn the emulator use integer scaling at 2x (512x448), centred. Reboot to return to normal. A PAL 288p version is the next item.");
     clock_preset=CLOCK_PRESET_SNES;test_mode(MODE_240P_NTSC);clock_preset=CLOCK_PRESET_NONE;
    }
-   else if(selected==1)test_mode(MODE_240P_NTSC);
-   else if(selected==2)status("15 kHz resolutions","The PS3's analog encoder runs from a fixed 54 MHz clock, so these modes change how long each framebuffer pixel lasts, not the clock or the 15 kHz line rate.\n\nStandard 240p: 4 ticks per pixel (13.5 MHz). A Mega Drive 320-wide game at 2x (640 px) is already pixel-exact.\n\nSNES 256 width: 5 ticks per pixel. A SNES game at 2x (512 px) gets 10 ticks per SNES pixel, matching the real console; no uneven columns in text.\n\nThe framebuffer stays 720x480 for every app, so the emulator must draw at an exact 2x, centred.\n\nExperimental: tested on the owner's console only.");
+   else if(selected==1){
+    status("SNES 256 width PAL","Same as the NTSC preset (1.25x wider pixels, 10 ticks per SNES pixel at 2x, 72 px cut each side) on PAL 288p / 50 Hz. Press Cross within 15 seconds to keep it until reboot. For PAL SNES games at 2x (512 px), centred.");
+    clock_preset=CLOCK_PRESET_SNES_PAL;test_mode(MODE_288P_PAL);clock_preset=CLOCK_PRESET_NONE;
+   }
+   else if(selected==2)test_mode(MODE_240P_NTSC);
+   else if(selected==3)test_mode(MODE_288P_PAL);
+   else if(selected==4)status("15 kHz resolutions","The PS3's analog encoder runs from a fixed 54 MHz clock, so these modes change how long each framebuffer pixel lasts, not the clock or the 15 kHz line rate.\n\nStandard 240p: 4 ticks per pixel (13.5 MHz). A Mega Drive 320-wide game at 2x (640 px) is already pixel-exact.\n\nSNES 256 width: 5 ticks per pixel. A SNES game at 2x (512 px) gets 10 ticks per SNES pixel, matching the real console; no uneven columns in text.\n\nBoth presets exist for NTSC 240p and PAL 288p; SNES pixel width is the same on both (about 1% apart). Mega Drive H32 (256-wide) games also use the SNES preset.\n\nThe framebuffer stays 720 wide for every app, so the emulator must draw at an exact 2x, centred.\n\nExperimental: tested on the owner's console only.");
    else break;
   }
  }
