@@ -1610,6 +1610,7 @@ int main(void)
   "Enable 288p 50Hz + background enforcer",
   "Stock 480i 60Hz + save boot default",
   "Stock 576i 50Hz + save boot default",
+  "15 kHz resolutions (SNES width)",
   "Output / diagnostics",
   "Geometry pattern (measure crop)",
   "Gamma / shadow correction",
@@ -1623,7 +1624,6 @@ int main(void)
 #ifdef CRT_ENABLE_CUSTOM_HDMI
   "HDMI custom resolutions",
 #endif
-  "15 kHz resolutions (SNES width)",
   "SCART RGB DVD fix",
   "Exit to XMB"
  };
@@ -1656,12 +1656,12 @@ int main(void)
    if(pc_pending&&selected!=item_count-1){status("Preset recovery pending","Exit to XMB and wait for automatic restoration before another display change.");continue;}
 #endif
 #ifdef CRT_ENABLE_HD540
-   if(hd_pending_sequence&&(selected<6||selected==8)){
+   if(hd_pending_sequence&&(selected<=6||selected==9)){
     status("HD recovery pending","Wait for confirmed stock recovery or reboot before another timing/gamma change.");continue;
    }
 #endif
 #ifdef CRT_ENABLE_CUSTOM_HDMI
-   if(selected<=5&&custom_resident()>0){
+   if(selected<=6&&custom_resident()>0){
     hc_reply hdmi;
     if(custom_reply(&hdmi)||(hdmi.state!=HC_IDLE&&hdmi.state!=HC_DONE&&hdmi.state!=HC_REFUSED)){
      status("HDMI mode still active","Use HDMI custom resolutions > Restore stock output before selecting an SD mode.");continue;
@@ -1674,20 +1674,20 @@ int main(void)
    else if(selected==3)enable_mode(5);
    else if(selected==4)stock_mode(4);
    else if(selected==5)stock_mode(5);
-   else if(selected==6)diagnostics();
-   else if(selected==7){pattern_mode=1;app_log("Geometry pattern shown; content=%u lines",(unsigned)active_raster_height());}
-   else if(selected==8)gamma_menu();
-   else if(selected==9){int rc=inspect();status(rc?"Memory unavailable":"Memory checked",rc?patch.error:"All target records are recognized. No memory writes performed.");}
+   else if(selected==6)resolutions_menu();
+   else if(selected==7)diagnostics();
+   else if(selected==8){pattern_mode=1;app_log("Geometry pattern shown; content=%u lines",(unsigned)active_raster_height());}
+   else if(selected==9)gamma_menu();
+   else if(selected==10){int rc=inspect();status(rc?"Memory unavailable":"Memory checked",rc?patch.error:"All target records are recognized. No memory writes performed.");}
 #ifdef CRT_ENABLE_HD540
-   else if(selected==10)hd_menu();
+   else if(selected==11)hd_menu();
 #endif
 #ifdef CRT_ENABLE_PRESETS
-   else if(selected==10)pc_menu();
+   else if(selected==11)pc_menu();
 #endif
 #ifdef CRT_ENABLE_CUSTOM_HDMI
-   else if(selected==10)custom_menu();
+   else if(selected==11)custom_menu();
 #endif
-   else if(selected==item_count-3)resolutions_menu();
    else if(selected==item_count-2)rgbdvd_menu();
    else break;
    next_memory_poll=0;
