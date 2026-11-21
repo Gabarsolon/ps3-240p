@@ -112,6 +112,27 @@ static switch_flow flow(void)
 {switch_flow f={0};f.patch=&c;f.available=avail;f.configure=video;return f;}
 int main(void)
 {
+ /* Horizontal-clock experiment: bounded, and only raster words 0/1 change. */
+ setup();assert(!patch_set_hclock(&c,UINT64_C(0x00000b3f00000e16),UINT64_C(0x00000b9100000c8f)));
+ assert(!patch_resolve(&c));
+ assert(c.candidate[3]==UINT64_C(0x00000b3f00000e16)&&c.candidate[4]==UINT64_C(0x00000b9100000c8f));
+ assert(c.candidate[5]==UINT64_C(0x000001df00000209)); /* untouched */
+ /* Aux whitelist and full raster override. */
+ setup();assert(patch_set_aux(&c,0x80039000u,1)==-1);
+ assert(!patch_set_aux(&c,0x800394d8u,UINT64_C(0x0009010101010104)));
+ assert(patch_set_aux(&c,0x800394d8u,UINT64_C(0x0009010101010104))==-1); /* duplicate */
+ {const uint64_t r[7]={UINT64_C(0x00000e0f000010d5),UINT64_C(0x00000e7500000fb3),UINT64_C(0x000001df00000209),
+   UINT64_C(0x000001e9000001e8),UINT64_C(0x000001ee06a9060a),UINT64_C(0x060a04cc00f500f2),UINT64_C(0x0001000011000000)};
+  assert(!patch_set_raster(&c,r));
+  uint64_t bad[7];memcpy(bad,r,sizeof(bad));bad[2]=UINT64_C(0x000001df0000020c);assert(patch_set_raster(&c,bad)==-1);}
+ setup();assert(!patch_set_meta1(&c,UINT64_C(0x0000000500000b40)));assert(!patch_resolve(&c));
+ assert(c.candidate[1]==UINT64_C(0x0000000500000b40)&&c.candidate[0]==UINT64_C(0x426fc29f00000001)&&c.candidate[2]==UINT64_C(0x000001e000000000));
+ setup();assert(patch_set_meta1(&c,UINT64_C(0x0000000900000b40))==-1);
+ setup();assert(patch_set_meta1(&c,UINT64_C(0x0000000500001100))==-1);
+ setup();assert(patch_set_hclock(&c,UINT64_C(0x00000b3f00001000),UINT64_C(0x00000b9100000c8f))==-1); /* total too large */
+ setup();assert(patch_set_hclock(&c,UINT64_C(0x00000b3f00000e16),UINT64_C(0x00000b9100000e20))==-1);  /* sync past total */
+ setup();assert(patch_set_hclock(&c,UINT64_C(0x00000a0000000e16),UINT64_C(0x00000b9100000c8f))==-1); /* active changed */
+
  /* Match the independently captured successful NTSC register recipe. */
  setup();
  assert((c.candidate[0]&0xffffffffu)==1); /* Source field fetching stays on. */

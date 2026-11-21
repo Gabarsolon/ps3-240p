@@ -52,6 +52,68 @@ int patch_map_targets(patch_context *c,const uint32_t *va,uint64_t *pa,unsigned 
  }
  return 0;
 }
+static int patch_words(const patch_context *c){return c->words>PATCH_WORDS?c->words:PATCH_WORDS;}
+int patch_set_hclock(patch_context *c,uint64_t w0,uint64_t w1)
+{
+ /* Only the horizontal words may change; stay near the proven 15 kHz line:
+  * total 3392..3648 quarter-pixels (848..912 px), active width unchanged,
+  * hsync start/end strictly between active end and the line total. */
+ uint32_t active=(uint32_t)(w0>>32)&0xffffu,total=(uint32_t)w0&0xffffu;
+ uint32_t start=(uint32_t)(w1>>32)&0xffffu,end=(uint32_t)w1&0xffffu;
+ if((w0>>48)||(w1>>48)||active!=0x0b3fu||total<0x0d40u||total>0x0e40u||
+    start<=active||end<=start||end>=total)return -1;
+ c->hclock_override=1;c->hclock_w0=w0;c->hclock_w1=w1;return 0;
+}
+int patch_set_meta1(patch_context *c,uint64_t w)
+{
+ uint32_t mult=(uint32_t)(w>>32),ticks=(uint32_t)w;
+ if(mult<3||mult>6||ticks<0x800u||ticks>0x10e0u)return -1;
+ c->meta1_override=1;c->meta1_word=w;return 0;
+}
+/* Stock bytes of the only aux targets accepted (private 4.93 sysmgr_ss,
+ * SHA-256 07c0bd2a...): clock record 9 in both PLL tables (0x800393e8 and
+ * 0x80039460, 12-byte records: float MHz, bypass flag, N1 M1 N2 M2 P) and the
+ * per-profile clock index bytes at 0x800394d8. */
+static const struct {uint32_t va;uint64_t stock;int phys;} g_aux_whitelist[PATCH_AUX_MAX]={
+ {0x80039450u,UINT64_C(0x0302000042ab0000),0},
+ {0x80039458u,UINT64_C(0x0008021306030000),0},
+ {0x800394c8u,UINT64_C(0x0902000042ab0000),0},
+ {0x800394d0u,UINT64_C(0x001803130c030000),0},
+ {0x800394d8u,UINT64_C(0x0001010101010104),0},
+ /* Placement routine 0x80002ca4: "subi r28,r9,1" (window end) + next insn. */
+ {0x80002dc0u,UINT64_C(0x3b89ffff69490001),0},
+ /* LV1 core (private 4.93 lv1.elf, real address = vaddr): the seven eieio
+  * slots just before each display-start (0x600800/0x602800) store in the flip
+  * routines 0x2248a8 and 0x224f80. An experiment may replace one with addic
+  * on the stored register to offset the scanout start. */
+ {0x00224928u,UINT64_C(0x801d00047c0006ac),1},
+ {0x00224b80u,UINT64_C(0x801d00047c0006ac),1},
+ {0x00224b98u,UINT64_C(0x817d00047c0006ac),1},
+ {0x002250f8u,UINT64_C(0x7c0006ace9029020),1},
+ {0x00225170u,UINT64_C(0x800900147c0006ac),1},
+ {0x00225220u,UINT64_C(0x4bfffe4c7c0006ac),1},
+ {0x00225238u,UINT64_C(0x800b00047c0006ac),1}};
+int patch_set_aux(patch_context *c,uint32_t va,uint64_t value)
+{
+ if(c->aux_count>=PATCH_AUX_MAX)return -1;
+ for(int i=0;i<c->aux_count;i++)if(c->aux_va[i]==va)return -1;
+ for(int i=0;i<PATCH_AUX_MAX;i++)if(g_aux_whitelist[i].va==va){
+  c->aux_va[c->aux_count]=va;c->aux_value[c->aux_count]=value;c->aux_count++;return 0;
+ }
+ return -1;
+}
+int patch_set_raster(patch_context *c,const uint64_t w[7])
+{
+ uint32_t active=(uint32_t)(w[0]>>32),total=(uint32_t)w[0];
+ uint32_t start=(uint32_t)(w[1]>>32),end=(uint32_t)w[1];
+ if(w[2]!=g_patch_240p_raster[2]||w[3]!=g_patch_240p_raster[3]||
+    (w[4]>>32)!=(g_patch_240p_raster[4]>>32)||w[6]!=g_patch_240p_raster[6]||
+    (uint32_t)w[5]!=(uint32_t)g_patch_240p_raster[5])return -1;
+ if(active<0x800u||total>0x2000u||start<=active||end<=start||end>=total)return -1;
+ c->raster_override=1;
+ for(int i=0;i<7;i++)c->raster_words[i]=w[i];
+ return 0;
+}
 int patch_resolve(patch_context *c)
 {
  mapping pages[512];int count=0,index=0;
@@ -64,14 +126,25 @@ int patch_resolve(patch_context *c)
   const uint64_t *raster=profile==1?g_stock_240p_raster:profile==2?ntsc2:profile==3?pal3:g_stock_288p_raster;
   const uint64_t *candidate_meta=pal?g_patch_288p_metadata:g_patch_240p_metadata;
   const uint64_t *candidate_raster=pal?g_patch_288p_raster:g_patch_240p_raster;
+  uint64_t experiment_raster[7];
+  if(!pal&&c->raster_override){
+   memcpy(experiment_raster,c->raster_words,sizeof(experiment_raster));
+   candidate_raster=experiment_raster;
+  }else if(!pal&&c->hclock_override){
+   memcpy(experiment_raster,g_patch_240p_raster,sizeof(experiment_raster));
+   experiment_raster[0]=c->hclock_w0;experiment_raster[1]=c->hclock_w1;
+   candidate_raster=experiment_raster;
+  }
   for(int j=0;j<10;j++,index++){
    uint32_t va=j<3?0x80039148u+profile*24u+j*8u:0x80038b28u+profile*56u+(j-3)*8u;
    if(translate(pages,count,va,&c->address[index]))return fail(c,"Timing page unavailable/ambiguous");
    c->stock[index]=j<3?meta[j]:raster[j-3];
    uint64_t value=j<3?candidate_meta[j]:raster[j-3];
+   if(j==1&&!pal&&c->meta1_override)value=c->meta1_word;
    if(j>=3&&j<=9){
     int w=j-3;uint64_t repl=candidate_raster[w];
-    if(w==1&&(profile==2||profile==3))value=raster[1];
+    if(!pal&&c->raster_override)value=repl;
+    else if(w==1&&(profile==2||profile==3))value=raster[1];
     else if(w==4)value=(value&UINT64_C(0xffffffff))|(repl&UINT64_C(0xffffffff00000000));
     else if(w==5)value=(value&UINT64_C(0xffffffff00000000))|(repl&UINT64_C(0xffffffff));
     else if(w==6)value=(value&UINT64_C(0xffffffff))|(repl&UINT64_C(0xffffffff00000000));
@@ -127,7 +200,16 @@ int patch_resolve(patch_context *c)
   c->candidate[index]=j<3?g_patch_288p_metadata[j]:g_patch_288p_raster[j-3];
   c->family[index]=MODE_288P_PAL;
  }
- for(int i=0;i<PATCH_WORDS;i++)for(int j=0;j<i;j++)if(c->address[i]==c->address[j])
+ /* Aux experiment targets join the same verified transaction (family 0). */
+ for(int a=0;a<c->aux_count;a++,index++){
+  int phys=0;c->stock[index]=0;
+  for(int k=0;k<PATCH_AUX_MAX;k++)if(g_aux_whitelist[k].va==c->aux_va[a]){c->stock[index]=g_aux_whitelist[k].stock;phys=g_aux_whitelist[k].phys;}
+  if(phys)c->address[index]=c->aux_va[a];
+  else if(translate(pages,count,c->aux_va[a],&c->address[index]))return fail(c,"Clock table page unavailable");
+  c->candidate[index]=c->aux_value[a];c->family[index]=0;
+ }
+ c->words=index;
+ for(int i=0;i<c->words;i++)for(int j=0;j<i;j++)if(c->address[i]==c->address[j])
   return fail(c,"Aliased timing targets");
  c->ready=1;
  if(patch_state(c,0)==STATE_UNKNOWN||patch_state(c,1)==STATE_UNKNOWN){
@@ -216,7 +298,7 @@ int patch_state(patch_context *c,int family)
 {
  int fam_stock=1,fam_patched=1,shared_patched=1;
  if(!c->ready||family<0||family>1)return STATE_UNKNOWN;
- for(int i=0;i<PATCH_WORDS;i++){
+ for(int i=0;i<patch_words(c);i++){
   uint64_t v=read64(c,c->address[i]);
   if(v!=c->stock[i]&&v!=c->candidate[i])return STATE_UNKNOWN;
   if(c->family[i]==(unsigned)family){
@@ -233,7 +315,7 @@ int patch_snapshot(patch_context *c)
  c->have_saved=0;
  if(patch_state(c,0)==STATE_UNKNOWN||patch_state(c,1)==STATE_UNKNOWN)
   return fail(c,"Unknown timing bytes; no writes performed");
- for(int i=0;i<PATCH_WORDS;i++){
+ for(int i=0;i<patch_words(c);i++){
   uint64_t v=read64(c,c->address[i]);
   if(v!=c->stock[i]&&v!=c->candidate[i])return fail(c,"Timing changed during preflight");
   c->saved[i]=v;
@@ -242,20 +324,20 @@ int patch_snapshot(patch_context *c)
 }
 static int transaction(patch_context *c,const uint64_t *target)
 {
- uint64_t before[PATCH_WORDS];int touched[PATCH_WORDS],n=0;
+ uint64_t before[PATCH_CAPACITY];int touched[PATCH_CAPACITY],n=0;const int words=patch_words(c);
  if(!c->ready)return fail(c,"LV1 targets have not been verified");
  /* Full preflight precedes the first store. Never accept arbitrary bytes. */
- for(int i=0;i<PATCH_WORDS;i++){
+ for(int i=0;i<words;i++){
   before[i]=read64(c,c->address[i]);
   if(before[i]!=c->stock[i]&&before[i]!=c->candidate[i])return fail(c,"Unknown timing bytes; no writes performed");
  }
- for(int i=0;i<PATCH_WORDS;i++)if(before[i]!=target[i]){
+ for(int i=0;i<words;i++)if(before[i]!=target[i]){
   if(read64(c,c->address[i])!=before[i])goto rollback;
   touched[n++]=i;c->write(c->user,c->address[i],target[i]);
   if(read64(c,c->address[i])!=target[i])goto rollback;
  }
  /* Recheck the complete state, including unchanged words. */
- for(int i=0;i<PATCH_WORDS;i++)if(read64(c,c->address[i])!=target[i])goto rollback;
+ for(int i=0;i<words;i++)if(read64(c,c->address[i])!=target[i])goto rollback;
  if(c->log)c->log("Timing transaction verified: %d stores",n);
  return 0;
 rollback:
@@ -273,9 +355,9 @@ rollback:
 }
 int patch_apply(patch_context *c,int family)
 {
- uint64_t target[PATCH_WORDS];
+ uint64_t target[PATCH_CAPACITY];
  if(family<0||family>2)return fail(c,"Invalid timing family");
- for(int i=0;i<PATCH_WORDS;i++){
+ for(int i=0;i<patch_words(c);i++){
   if(family==2)target[i]=c->candidate[i];
   else target[i]=(c->family[i]==(unsigned)family||c->family[i]==2)?c->candidate[i]:c->stock[i];
  }

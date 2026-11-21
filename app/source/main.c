@@ -174,6 +174,96 @@ static void write_cfw(void *u,uint64_t address,uint64_t value){write_mapi(u,addr
 static int probe_uart_permission(void){return mock_uart_permission(0,0,2);}
 #endif
 static int flag_present(const char *path);
+static int read_text(const char *path,char *buf,size_t capacity,size_t *len);
+/* ---- 15 kHz resolution presets ---------------------------------------------
+ * SNES width (PROVEN on the owner's CRT, experiment F, 2026-11-21): 54 MHz
+ * stays fixed (the analog encoder supplies it); the horizontal scaler is
+ * switched on with factor 1/5, so each framebuffer pixel lasts 5 ticks
+ * instead of 4 (1.25x). A 2x SNES image (512 px) then gives 10 ticks per SNES
+ * pixel, the real console's width. Only ~576 of the 720 framebuffer pixels fit
+ * a line, so the scanout start moves 72 px (288 bytes) right to centre it.
+ *  - metadata word 1: 5 ticks/pixel, 3601 active ticks (validator needs
+ *    ticks/5 >= 720; ticks != 720*5 enables the scaler)
+ *  - sysmgr placement 0x80002dc0: window end fixed at 2879 (stock SD value)
+ *  - LV1 flip paths: addic +0x120 before each display-start store */
+enum {CLOCK_PRESET_NONE,CLOCK_PRESET_SNES};
+static int clock_preset;
+static int apply_clock_preset(void)
+{
+ if(clock_preset!=CLOCK_PRESET_SNES)return 0;
+ static const struct {uint32_t va;uint64_t value;} snes[]={
+  {0x80002dc0u,UINT64_C(0x3b800b3f69490001)},
+  {0x00224928u,UINT64_C(0x801d000430000120)},
+  {0x00224b80u,UINT64_C(0x801d000430000120)},
+  {0x00224b98u,UINT64_C(0x817d0004316b0120)},
+  {0x002250f8u,UINT64_C(0x314a0120e9029020)},
+  {0x00225170u,UINT64_C(0x8009001430000120)},
+  {0x00225220u,UINT64_C(0x4bfffe4c314a0120)},
+  {0x00225238u,UINT64_C(0x800b000430000120)}};
+ int bad=patch_set_meta1(&patch,UINT64_C(0x0000000500000e11));
+ for(unsigned i=0;!bad&&i<sizeof(snes)/sizeof(snes[0]);i++)bad=patch_set_aux(&patch,snes[i].va,snes[i].value);
+ if(bad){
+  patch.meta1_override=0;patch.aux_count=0;
+  app_log("SNES width preset refused");return -1;
+ }
+ app_log("SNES width preset ACTIVE: 5 ticks/pixel, window end 2879, scanout +288 bytes");
+ return 0;
+}
+/* Experiment: /dev_hdd0/tmp/240p_hclock_exp.txt holds two hex words (raster
+ * words 0 and 1 of the NTSC candidate). Bounded by patch_set_hclock(). */
+#define HCLOCK_EXP_PATH "/dev_hdd0/tmp/240p_hclock_exp.txt"
+/* Experiment file, keyword lines (all values hex):
+ *   raster w0 w1 w2 w3 w4 w5 w6   full NTSC 240p candidate raster
+ *   meta1 word                    metadata word 1 (ticks/pixel, active ticks)
+ *   aux va value                  whitelisted clock-record/index word
+ * The older "w0 w1 [meta1]" form is still accepted. Every value is bounded by
+ * patch_set_*(); anything refused leaves the normal candidate in place. */
+static void load_hclock_override(void)
+{
+ char text[1024];size_t len=0;
+ if(read_text(HCLOCK_EXP_PATH,text,sizeof(text),&len)!=0)return;
+ char *p=text;
+ while(*p==' '||*p=='\t'||*p=='\r'||*p=='\n')p++;
+ if((*p>='0'&&*p<='9')||(*p>='a'&&*p<='f')||(*p>='A'&&*p<='F')){
+  char *end=NULL;unsigned long long w0=strtoull(p,&end,16);
+  char *next=end;unsigned long long w1=strtoull(next,&end,16);
+  if(end==next||patch_set_hclock(&patch,w0,w1)){app_log("Horizontal clock experiment REFUSED (out of bounds or malformed)");return;}
+  app_log("Horizontal clock experiment ACTIVE: raster w0=%016llx w1=%016llx (NTSC 240p candidate only)",w0,w1);
+  next=end;unsigned long long m1=strtoull(next,&end,16);
+  if(end!=next){
+   if(patch_set_meta1(&patch,m1))app_log("Sample multiplier experiment REFUSED (out of bounds)");
+   else app_log("Sample multiplier experiment ACTIVE: metadata word1=%016llx (NTSC 240p candidate only)",m1);
+  }
+  return;
+ }
+ int bad=0;
+ for(char *line=strtok(text,"\n");line;line=strtok(NULL,"\n")){
+  char *end=NULL;
+  while(*line==' '||*line=='\t')line++;
+  if(!strncmp(line,"raster",6)){
+   uint64_t w[7];char *q=line+6;
+   for(int i=0;i<7;i++){w[i]=strtoull(q,&end,16);if(end==q){bad=1;break;}q=end;}
+   if(bad||patch_set_raster(&patch,w)){app_log("Clock experiment raster REFUSED");bad=1;break;}
+   app_log("Clock experiment raster ACTIVE: %016llx %016llx ... w4=%016llx w5=%016llx",
+    (unsigned long long)w[0],(unsigned long long)w[1],(unsigned long long)w[4],(unsigned long long)w[5]);
+  }else if(!strncmp(line,"meta1",5)){
+   unsigned long long m=strtoull(line+5,&end,16);
+   if(end==line+5||patch_set_meta1(&patch,m)){app_log("Clock experiment meta1 REFUSED");bad=1;break;}
+   app_log("Clock experiment meta1 ACTIVE: %016llx",m);
+  }else if(!strncmp(line,"aux",3)){
+   char *q=line+3;unsigned long long va=strtoull(q,&end,16);
+   if(end==q){bad=1;break;}
+   q=end;unsigned long long v=strtoull(q,&end,16);
+   if(end==q||patch_set_aux(&patch,(uint32_t)va,v)){app_log("Clock experiment aux %llx REFUSED",va);bad=1;break;}
+   app_log("Clock experiment aux ACTIVE: va=%08llx value=%016llx",va,v);
+  }
+ }
+ if(bad){
+  /* All or nothing: drop every override so the proven candidate is used. */
+  patch.raster_override=patch.meta1_override=patch.hclock_override=0;patch.aux_count=0;
+  app_log("Clock experiment file refused; using the normal 240p candidate");
+ }
+}
 static int inspect(void)
 {
  if(flow.pending)return -1;
@@ -188,6 +278,8 @@ static int inspect(void)
  app_log("Metadata height mode=%d (1 = patched active height); scaler mode=%d",
   patch.meta_height_mode,patch.scaler_mode);
  if(patch.scaler_mode)app_log("Scaler candidate=Y-enable mask=0x10, source-step 2.0; execution and hardware effect UNVERIFIED");
+ if(clock_preset){if(apply_clock_preset())return -1;}
+ else load_hclock_override();
  memset(&cached_video,0,sizeof(cached_video));
  patch.read=read_mapi;patch.write=write_mapi;backend=1;
  if(patch_resolve(&patch)){
@@ -1403,6 +1495,33 @@ static int rgbdvd_boot_set(int enable)
  }
  return rgbdvd_boot_state()==(enable?1:0)?0:-5;
 }
+static void resolutions_menu(void)
+{
+ int selected=0;
+ while(!exiting){
+  const char *options[]={
+   "Test SNES 256 width (15-second recovery)",
+   "Test standard 240p / Mega Drive 320",
+   "About these resolutions",
+   "Back"};
+  const int count=(int)(sizeof(options)/sizeof(options[0]));
+  ui_view v={0};v.title="15 kHz resolutions";v.items=options;v.count=count;v.selected=selected;v.page=-1;
+  if(frame(&v))break;
+  unsigned key=input();
+  if(key&CIRCLE)break;
+  if(key&UP)selected=(selected+count-1)%count;
+  if(key&DOWN)selected=(selected+1)%count;
+  if(key&CROSS){
+   if(selected==0){
+    status("SNES 256 width","Pixels become 1.25x wider (5 ticks each), the real SNES pixel width when an emulator draws at 2x (512 px). The left and right 72 px of the 720 framebuffer are cut, so this menu and the XMB lose their edges; a 2x SNES picture fits completely.\n\nNext: the picture changes. Press Cross within 15 seconds to keep it (it stays until reboot), or wait to restore.\n\nIn the emulator use integer scaling at 2x (512x448), centred. Reboot to return to normal. NTSC 240p only.");
+    clock_preset=CLOCK_PRESET_SNES;test_mode(MODE_240P_NTSC);clock_preset=CLOCK_PRESET_NONE;
+   }
+   else if(selected==1)test_mode(MODE_240P_NTSC);
+   else if(selected==2)status("15 kHz resolutions","The PS3's analog encoder runs from a fixed 54 MHz clock, so these modes change how long each framebuffer pixel lasts, not the clock or the 15 kHz line rate.\n\nStandard 240p: 4 ticks per pixel (13.5 MHz). A Mega Drive 320-wide game at 2x (640 px) is already pixel-exact.\n\nSNES 256 width: 5 ticks per pixel. A SNES game at 2x (512 px) gets 10 ticks per SNES pixel, matching the real console; no uneven columns in text.\n\nThe framebuffer stays 720x480 for every app, so the emulator must draw at an exact 2x, centred.\n\nExperimental: tested on the owner's console only.");
+   else break;
+  }
+ }
+}
 static void rgbdvd_menu(void)
 {
  int selected=0;
@@ -1495,6 +1614,7 @@ int main(void)
 #ifdef CRT_ENABLE_CUSTOM_HDMI
   "HDMI custom resolutions",
 #endif
+  "15 kHz resolutions (SNES width)",
   "SCART RGB DVD fix",
   "Exit to XMB"
  };
@@ -1558,6 +1678,7 @@ int main(void)
 #ifdef CRT_ENABLE_CUSTOM_HDMI
    else if(selected==10)custom_menu();
 #endif
+   else if(selected==item_count-3)resolutions_menu();
    else if(selected==item_count-2)rgbdvd_menu();
    else break;
    next_memory_poll=0;

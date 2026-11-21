@@ -7,6 +7,10 @@
 enum PatchMode { MODE_240P_NTSC, MODE_288P_PAL, MODE_ALL_SD };
 enum PatchState { STATE_UNKNOWN=-1, STATE_STOCK, STATE_PATCHED, STATE_MIXED };
 #define PATCH_WORDS 54
+/* Up to 13 whitelisted experiment targets appended after the 54 timing
+ * words: sysmgr clock-record/index/placement words and LV1 flip-path words. */
+#define PATCH_AUX_MAX 13
+#define PATCH_CAPACITY (PATCH_WORDS+PATCH_AUX_MAX)
 #define PAL_SPECIAL_META_INDEX 44
 #define PAL_SPECIAL_RASTER_INDEX 47
 #define VIDEO_PROBE_WORDS 27
@@ -21,17 +25,35 @@ typedef void (*patch_write_fn)(void *,uint64_t,uint64_t);
 typedef void (*patch_log_fn)(const char *,...);
 typedef struct {
  patch_read_fn read; patch_write_fn write; void *user; patch_log_fn log;
- uint64_t address[PATCH_WORDS],stock[PATCH_WORDS],candidate[PATCH_WORDS];
- uint64_t saved[PATCH_WORDS];
+ uint64_t address[PATCH_CAPACITY],stock[PATCH_CAPACITY],candidate[PATCH_CAPACITY];
+ uint64_t saved[PATCH_CAPACITY];
  uint64_t video_address[VIDEO_PROBE_WORDS];
  uint32_t video_context;
  unsigned sysmgr_pid;
- unsigned family[PATCH_WORDS];
+ unsigned family[PATCH_CAPACITY];
+ /* Words in the transaction: PATCH_WORDS plus accepted aux targets. */
+ int words;
+ int aux_count;
+ uint32_t aux_va[PATCH_AUX_MAX];
+ uint64_t aux_value[PATCH_AUX_MAX];
+ /* Full NTSC 240p raster override (profile 1/2 candidate), no half-word
+  * mixing with stock. Set only through patch_set_raster(). */
+ int raster_override;
+ uint64_t raster_words[7];
  int ready,have_saved,video_ready;
  /* 0 = metadata keeps the stock framebuffer height (current behaviour),
   * 1 = metadata publishes the patched active height (240). Single-variable
   * experiment for the stretched/cropped XMB; see timing_payloads.h. */
  int meta_height_mode;
+ /* Horizontal-clock experiment (NTSC 240p only): replaces raster words 0
+  * and 1 (active/total, hsync start/end; quarter-pixel units) of the
+  * candidate. Set only through patch_set_hclock(), which bounds them. */
+ int hclock_override;
+ uint64_t hclock_w0,hclock_w1;
+ /* Sample-multiplier experiment (NTSC 240p only): replaces metadata word 1
+  * (high half = ticks per source pixel, low half = active ticks). */
+ int meta1_override;
+ uint64_t meta1_word;
  /* 1 = request the experimental scaler code edits. This flag does not
   * establish that the edits executed or that hardware scaling is active. */
  int scaler_mode;
@@ -41,6 +63,14 @@ typedef struct {
  char error[160];
 } patch_context;
 int patch_resolve(patch_context *);
+/* Bounded horizontal-clock override. Returns 0 if accepted, -1 if refused. */
+int patch_set_hclock(patch_context *,uint64_t word0,uint64_t word1);
+/* Bounded metadata-word-1 override: multiplier 3..6, ticks 0x800..0x10e0. */
+int patch_set_meta1(patch_context *,uint64_t word);
+/* Whitelisted aux target (pixel-clock record / index word). 0 ok, -1 refused. */
+int patch_set_aux(patch_context *,uint32_t va,uint64_t value);
+/* Full raster override; vertical fields must equal the proven 240p raster. */
+int patch_set_raster(patch_context *,const uint64_t words[7]);
 /* Resolve ordinary service RAM through the current protection-page list.
  * Read-only discovery; callers must validate their own complete record identity. */
 int patch_map_targets(patch_context *,const uint32_t *,uint64_t *,unsigned);
