@@ -29,8 +29,14 @@
 #define ENFORCER_FLAG   "/dev_hdd0/tmp/240p_enforcer.on"
 #define APP_ACTIVE_FLAG "/dev_hdd0/tmp/240p_app.active"
 #define TARGET_PATH     "/dev_hdd0/tmp/240p_target.mode"
+#ifdef CRT_HD540_COMPONENT
+/* Isolated component 540p edition: never pose as the release enforcer. */
+#define READY_PATH     "/dev_hdd0/tmp/crt_hd540c.helper.ready"
+#define LOG_PATH        "/dev_hdd0/tmp/crt_hd540c.log"
+#else
 #define READY_PATH     "/dev_hdd0/tmp/240p_enforcer.ready"
 #define LOG_PATH        "/dev_hdd0/tmp/vsh_240p.log"
+#endif
 #define LOG_LIMIT       (64u * 1024u)
 
 #define RES_480I        4u
@@ -195,6 +201,9 @@ static void corrector(void *arg) {
         hd_poll();
         /* HD owns display recovery until stock RAM and timing are verified. */
         if(hd540_service_busy(&hd_session))continue;
+#endif
+#ifdef CRT_HD540_COMPONENT
+        continue; /* No SD enforcement or gamma service in this edition. */
 #endif
         if(!gamma_bound)gamma_poll();
         int armed = flag_exists(ENFORCER_FLAG);

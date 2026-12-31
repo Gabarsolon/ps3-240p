@@ -28,10 +28,10 @@ BUILD="display-probe"
 REQUEST,REPLY,READY=BASE+".request",BASE+".reply",BASE+".v2.ready"
 ACTIONS={"inspect":1,"stock":2,"caps":3,"wxga":4,"sxga":4,"wuxga":4}
 PROFILES={"wxga":1,"sxga":2,"wuxga":3,"xga-raster":4,"xga-stretch":5,"xga-aspect":6,
-          "xga-480-stretch":7,"xga-480-aspect":8,"xga-native":9}
+          "xga-480-stretch":7,"xga-480-aspect":8,"xga-native":9,"xga-70hz":10}
 DIMENSIONS={"wxga":(1280,768),"sxga":(1280,1024),"wuxga":(1920,1200),
             "xga-raster":(1024,768),"xga-stretch":(1024,768),"xga-aspect":(1024,768),
-            "xga-480-stretch":(1024,768),"xga-480-aspect":(1024,768),"xga-native":(1024,768)}
+            "xga-480-stretch":(1024,768),"xga-480-aspect":(1024,768),"xga-native":(1024,768),"xga-70hz":(1024,768)}
 TERMINAL={5,6,7}
 
 

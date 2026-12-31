@@ -11,6 +11,7 @@ enum PatchState { STATE_UNKNOWN=-1, STATE_STOCK, STATE_PATCHED, STATE_MIXED };
  * words: sysmgr clock-record/index/placement words and LV1 flip-path words. */
 #define PATCH_AUX_MAX 13
 #define PATCH_CAPACITY (PATCH_WORDS+PATCH_AUX_MAX)
+#define PATCH_PRESETS 2 /* SNES 256 width, arcade 384 width */
 #define PAL_SPECIAL_META_INDEX 44
 #define PAL_SPECIAL_RASTER_INDEX 47
 #define VIDEO_PROBE_WORDS 27
@@ -32,8 +33,9 @@ typedef struct {
  unsigned sysmgr_pid;
  unsigned family[PATCH_CAPACITY];
  /* A third accepted live value per word (a kept 15 kHz preset), so a later
-  * test can rewrite it without a reboot. has_alt[i]==0: none. */
- uint64_t alt[PATCH_CAPACITY];
+  * test can rewrite it without a reboot. has_alt[i]==0: none.
+  * One value per preset, so a kept preset can also be replaced by another. */
+ uint64_t alt[PATCH_PRESETS][PATCH_CAPACITY];
  unsigned char has_alt[PATCH_CAPACITY];
  /* 1 when the preset patch sites were verified (presets usable). */
  int presets_ready;
@@ -47,6 +49,7 @@ typedef struct {
  int raster_override;
  uint64_t raster_words[7];
  int ready,have_saved,video_ready;
+ int cleared_head; /* last head passed to patch_invalidate_head */
  /* 0 = metadata keeps the stock framebuffer height (current behaviour),
   * 1 = metadata publishes the patched active height (240). Single-variable
   * experiment for the stretched/cropped XMB; see timing_payloads.h. */
@@ -75,7 +78,7 @@ typedef struct {
 int patch_resolve(patch_context *);
 /* Bounded horizontal-clock override. Returns 0 if accepted, -1 if refused. */
 int patch_set_hclock(patch_context *,uint64_t word0,uint64_t word1);
-/* Bounded metadata-word-1 override: multiplier 3..6, ticks 0x800..0x10e0. */
+/* Bounded metadata-word-1 override: multiplier 3..6, ticks 0x800..0x10e1. */
 int patch_set_meta1(patch_context *,uint64_t word);
 /* Whitelisted aux target (pixel-clock record / index word). 0 ok, -1 refused. */
 int patch_set_aux(patch_context *,uint32_t va,uint64_t value);
@@ -84,6 +87,9 @@ int patch_set_raster(patch_context *,const uint64_t words[7]);
 /* SNES 256 width preset (5 ticks/pixel, window end 2879, scanout +288 B)
  * for NTSC 240p (pal=0) or PAL 288p (pal=1). 0 ok, -1 refused. */
 int patch_set_snes_width(patch_context *,int pal);
+/* Arcade 384 width preset (6 ticks/pixel, window end 2879, scanout +480 B).
+ * EXPERIMENTAL, not yet run on a console; see docs/WIDTHS_15KHZ.md. */
+int patch_set_arcade_width(patch_context *,int pal);
 /* Resolve ordinary service RAM through the current protection-page list.
  * Read-only discovery; callers must validate their own complete record identity. */
 int patch_map_targets(patch_context *,const uint32_t *,uint64_t *,unsigned);
@@ -99,11 +105,15 @@ int patch_read_cached_video(patch_context *,patch_cached_video *);
  * RSX CRTC from the patched table, even when the request repeats the current
  * mode. This lets a console that cannot configure the opposite SD family apply
  * the timing without a 480i<->576i flip. The head to clear is the one actually
- * programmed (patch_active_head), not a target-derived default: region does not
+ * programmed (patch_analog_head), not a target-derived default: region does not
  * fix the head/family mapping (GitHub issue #1: NTSC 480i on head 1). */
 int patch_invalidate_head(patch_context *,int head);
 /* Analog head currently programmed (AV cache state==2), or -1 if 0 or 2 heads. */
 int patch_active_head(patch_context *);
+/* The AV MULTI head, also when an HDMI head is marked active as well. */
+int patch_analog_head(patch_context *);
+/* 1 = the mode-setter programmed the last invalidated head again. */
+int patch_head_reprogrammed(patch_context *);
 /* AV-service software cache match only; not a physical waveform measurement. */
 int patch_candidate_in_cache(const patch_context *,const patch_cached_video *,int family);
 int patch_candidate_on_head(const patch_context *,const patch_cached_video *,int family,int head);

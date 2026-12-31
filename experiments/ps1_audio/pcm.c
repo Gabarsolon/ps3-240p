@@ -50,7 +50,7 @@ int ps1_pcm_collect(unsigned sequence)
  uint32_t index=b32(context+8),state=b32(context+12),audio=b32(context+36);
  if(b32(context)>=8||(state!=1&&state!=2)||b64(context+16)!=2||b64(context+24)!=8||
     b32(context+32)!=16384||!pointer(index,8)||!pointer(audio,16384))return -8;
- char path[96];snprintf(path,sizeof(path),"/dev_hdd0/tmp/crt_ps1_audio.%u.pcm",sequence);
+ char path[96];snprintf(path,sizeof(path),PS1_AUDIO_BASE ".%u.pcm",sequence);
  int fd=-1;if(sysLv2FsOpen(path,SYS_O_WRONLY|SYS_O_CREAT|SYS_O_TRUNC,&fd,0666,0,0))return -9;
  record.magic=0x41554452;record.sequence=sequence;record.pid=pid;
  int result=0;

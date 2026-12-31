@@ -32,6 +32,7 @@
 #include "boot_plugins.h"
 #include "switch_flow.h"
 #include "sd_default.h"
+#include "hdmi_low.h"
 #include "plugin_lifecycle.h"
 #include "gamma.h"
 #include "gamma_protocol.h"
@@ -186,10 +187,17 @@ static int read_text(const char *path,char *buf,size_t capacity,size_t *len);
  *    ticks/5 >= 720; ticks != 720*5 enables the scaler)
  *  - sysmgr placement 0x80002dc0: window end fixed at 2879 (stock SD value)
  *  - LV1 flip paths: addic +0x120 before each display-start store */
-enum {CLOCK_PRESET_NONE,CLOCK_PRESET_SNES,CLOCK_PRESET_SNES_PAL};
+enum {CLOCK_PRESET_NONE,CLOCK_PRESET_SNES,CLOCK_PRESET_SNES_PAL,CLOCK_PRESET_ARCADE};
 static int clock_preset;
 static int apply_clock_preset(void)
 {
+ /* Arcade 384 at 1x: 6 ticks/pixel, scanout +120 px. EXPERIMENTAL, untested
+  * on a console; docs/WIDTHS_15KHZ.md. */
+ if(clock_preset==CLOCK_PRESET_ARCADE){
+  if(patch_set_arcade_width(&patch,0)){app_log("Arcade width preset refused");return -1;}
+  app_log("Arcade width preset ACTIVE (NTSC 240p): 6 ticks/pixel, window end 2879, scanout +480 bytes");
+  return 0;
+ }
  if(clock_preset!=CLOCK_PRESET_SNES&&clock_preset!=CLOCK_PRESET_SNES_PAL)return 0;
  int pal=clock_preset==CLOCK_PRESET_SNES_PAL;
  if(patch_set_snes_width(&patch,pal)){app_log("SNES width preset refused");return -1;}
@@ -584,10 +592,10 @@ static int reassert(void *u,unsigned id)
  for(int v=0;v<2;v++){
   int rc=configure_full(id,a,v==0?VIDEO_BUFFER_FORMAT_XBGR:VIDEO_BUFFER_FORMAT_XRGB,v==1?1024u:0u);
   int back=configure_full(id,a,VIDEO_BUFFER_FORMAT_XRGB,0);
-  int head=patch_active_head(&patch);
-  app_log("Reassert variant=%s id=%u rc=%d back=%d active_head=%d (>=0: mode-setter ran)",names[v],id,rc,back,head);
+  int ran=patch_head_reprogrammed(&patch);
+  app_log("Reassert variant=%s id=%u rc=%d back=%d head=%d reprogrammed=%d",names[v],id,rc,back,patch.cleared_head,ran);
   if(back)return -1;
-  if(!rc&&head>=0)return 0;
+  if(!rc&&ran)return 0;
  }
  return -1;
 }
@@ -1308,16 +1316,114 @@ static int begin_picture(int family,unsigned target)
  }
  return 0;
 }
+/* ---- HDMI 240p/288p (15 kHz) -------------------------------------------
+ * Same menu entries as AV Multi Out; branch on the detected port. Proven on
+ * the owner's console with a capture card (2026-11-24/25): 1440x240 / 1440x288
+ * progressive, rows aligned with 480p/576p. Known issue: the first line is
+ * partly dark. AVI still describes 480p/576p. */
+static hdmi_low hl;
+static int hdmi_bounce(unsigned id)
+{
+ /* The native pitch writer only runs when the pitch changes, and the app's
+  * SD pitch (2880) is the same for 480p and 576p. Request the target with
+  * pitch +1024 and then the normal pitch: the second request always
+  * reprograms the fetch pitch (doubled by the trampoline while active,
+  * stock after revert). No other resolution is needed, so this works with
+  * any Display Settings resolution list (720p may be unticked: 8002b226).
+  * Same SD id: clear the HDMI head's cached profile flag first so the AV
+  * manager reprograms the raster from the (patched or stock) table. */
+ unsigned aspect=current_aspect();
+ if(state.displayMode.resolution==id&&patch_invalidate_head(&patch,0)){app_log("HDMI head invalidate failed: %s",patch.error);return -1;}
+ int first=configure_full(id,aspect,VIDEO_BUFFER_FORMAT_XRGB,1024u);
+ int second=configure_full(id,aspect,VIDEO_BUFFER_FORMAT_XRGB,0);
+ app_log("HDMI pitch reassert id=%u first=%d second=%d",id,first,second);
+ return second;
+}
+static int hdmi_low_on_head(int pal)
+{
+ patch_cached_video v;if(patch_read_cached_video(&patch,&v))return 0;
+ const patch_cached_head *h=&v.head[0];
+ app_log("HDMI head state=%u %ux%u lines=%u/%u",h->state,h->width,h->height,h->active_lines,h->total_lines);
+ return h->state==2&&h->active_lines==(pal?288u:240u)&&h->total_lines==(pal?312u:262u);
+}
+/* Restore an active family; leaves the output in SD mode `id`. 0 ok. */
+static int hdmi_low_revert(unsigned id)
+{
+ int rc=hdmi_low_unapply(&hl);
+ int vc=hdmi_bounce(id);
+ int fin=hdmi_low_finish(&hl);
+ app_log("HDMI low revert unapply=%d configure=%d finish=%d %s",rc,vc,fin,hl.error);
+ /* RAM restored and wrapper detached: safe even if the mode request failed
+  * (the next mode change reprograms stock). Only RAM failures need a reboot. */
+ if(!rc&&!fin&&vc)snprintf(hl.error,sizeof(hl.error),"Mode change refused; RAM restored to stock.");
+ return rc||fin?-1:vc?1:0;
+}
+static void hdmi_low_mode(unsigned target)
+{
+ int pal=target==5;
+ if(!switch_tests_available()){status("Timing test unavailable","This build disables display transitions.");return;}
+ if(read_video()||inspect()){status("HDMI stopped",patch.error[0]?patch.error:"Output query failed");return;}
+ unsigned original=state.displayMode.resolution,orig_aspect=current_aspect();
+ if(available(NULL,target)!=1){status("HDMI stopped",pal?"This display does not offer 576p over HDMI.":"This display does not offer 480p over HDMI.");return;}
+ if(hdmi_low_resolve(&hl,&patch,pal)){status("HDMI stopped",hl.error);return;}
+ if(hl.state==HL_ACTIVE){
+  /* Both families are already low-line: just switch into the wanted mode. */
+  if(hdmi_bounce(target)||!hdmi_low_on_head(pal)){status("HDMI stopped","Could not switch into the low-line mode.");return;}
+  status(pal?"HDMI 288p active":"HDMI 240p active","Already active (480p shows 240p, 576p shows 288p). Select Stock 480i or 576i to turn it off.");return;
+ }
+ ui_view view={0};view.title=pal?"Changing to HDMI 288p":"Changing to HDMI 240p";view.text="Picture confirmation follows; automatic restore in 15 seconds.";view.page=-1;
+ if(frame(&view))return;
+ app_log("BEGIN HDMI low family=%d original_id=%u",pal,original);
+ if(hdmi_low_apply(&hl)){app_log("HDMI apply failed: %s",hl.error);status("HDMI stopped",hl.error);return;}
+ int rc=hdmi_bounce(target),on=!rc&&hdmi_low_on_head(pal);
+ if(!on){
+  int bad=hdmi_low_revert(target);
+  if(bad>=0&&state.displayMode.resolution!=original)(void)configure_full(original,orig_aspect,VIDEO_BUFFER_FORMAT_XRGB,0);
+  status(bad<0?"Recovery needs reboot":"HDMI 240p/288p was not activated",bad<0?hl.error:bad?hl.error:"The display head did not report the low-line timing. Previous settings restored.");return;
+ }
+ if(!confirm_picture(pal?"HDMI 288p / 50 Hz (1440x288)":"HDMI 240p / 60 Hz (1440x240)")){
+  int bad=hdmi_low_revert(target);
+  if(bad>=0&&state.displayMode.resolution!=original)(void)configure_full(original,orig_aspect,VIDEO_BUFFER_FORMAT_XRGB,0);
+  if(!exiting)status(bad<0?"Recovery needs reboot":"Previous settings restored",bad<0?hl.error:"Normal HDMI output restored.");return;
+ }
+ if(hdmi_low_finish(&hl)){status("HDMI picture kept; cleanup failed",hl.error);return;}
+ app_log("HDMI low kept family=%d",pal);
+ status(pal?"HDMI 288p kept":"HDMI 240p kept",
+  "Active until reboot or a Stock entry. Anything that outputs 480p now shows 240p, and 576p shows 288p (XMB included: set it to 480p or 576p in Display Settings). HD modes are unaffected.");
+}
+/* Stock entries on HDMI: undo any active family, then save the default. */
+static int hdmi_low_stock(void)
+{
+ if(hdmi_low_resolve(&hl,&patch,0)){status("Stock restore stopped",hl.error);return -1;}
+ if(hl.state!=HL_ACTIVE)return 0;
+ unsigned cur=state.displayMode.resolution;
+ if(hdmi_low_revert(cur==4||cur==5?cur:4)<0){status("Recovery needs reboot",hl.error);return -1;}
+ app_log("HDMI low restored to stock (both families)");
+ return 0;
+}
 static void test_mode(int family)
 {
  unsigned target=family==MODE_288P_PAL?5:4;
+ if(!read_video()&&!analog()){hdmi_low_mode(target);return;}
  if(begin_picture(family,target))return;
  if(!confirm_picture(target==5?"PAL 288p / nominal 50 Hz":"NTSC 240p / nominal 60 Hz")){recover_picture();return;}
  switch_keep(&flow);app_log("Owner kept candidate; electrical field parity UNMEASURED");
  status("Candidate kept","RAM timing changes remain until reboot. The saved boot default and background enforcer preference were not changed.");
 }
+static int ps1_start(void);
+#define PS1_OFF "/dev_hdd0/tmp/crt_ps1_auto.off"
+/* PS1 games follow 240p/480i together with the enforcer, unless switched off. */
+static const char *ps1_with_enforcer(void)
+{
+ if(flag_present(PS1_OFF))return "\n\nPS1 games: automatic switching is off. You can turn it on under PS1 games.";
+ int rc=ps1_start();app_log("PS1 auto start with enforcer rc=%d",rc);
+ if(rc==2)return "\n\nPS1 games: automatic switching did not start because all plugin slots are in use.";
+ if(rc<0)return "\n\nPS1 games: automatic switching did not start. See /dev_hdd0/tmp/ps3_240p.log.";
+ return "\n\nPS1 games: 480i scenes switch to 480i automatically, then back to 240p.";
+}
 static void enable_mode(unsigned target)
 {
+ if(!read_video()&&!analog()){hdmi_low_mode(target);return;}
  if(begin_picture(MODE_ALL_SD,target))return;
  if(!confirm_picture(target==5?"Enable PAL 288p / nominal 50 Hz":"Enable NTSC 240p / nominal 60 Hz")){recover_picture();return;}
  switch_keep(&flow);
@@ -1348,17 +1454,42 @@ static void enable_mode(unsigned target)
  if(!flag_present(ENFORCER_FLAG)){
   status("Picture enabled; helper stopped","Could not create the background enforcement flag.");return;
  }
- status(target==5?"288p background mode enabled":"240p background mode enabled",
+ char text[640];snprintf(text,sizeof(text),"%s%s",
   target==5?"PAL 288p selected. SD fallbacks are corrected to Mode 5 after about two seconds. HD output is untouched. Exit to XMB. Reboot clears the RAM timings.":
-            "NTSC 240p selected. SD fallbacks are corrected to Mode 4 after about two seconds. HD output is untouched. Exit to XMB. Reboot clears the RAM timings.");
+            "NTSC 240p selected. SD fallbacks are corrected to Mode 4 after about two seconds. HD output is untouched. Exit to XMB. Reboot clears the RAM timings.",ps1_with_enforcer());
+ status(target==5?"288p background mode enabled":"240p background mode enabled",text);
 }
 static void stock_mode(unsigned target)
 {
  if(!switch_tests_available()){status("Stock timing","This build disables display transitions.");return;}
- if(read_video()||inspect()){status("Switch stopped",patch.error[0]?patch.error:"Output query failed");return;}
+ if(read_video()){status("Switch stopped","Output query failed");return;}
+ if(!analog()){
+  if(inspect()){status("Switch stopped",patch.error[0]?patch.error:"Output query failed");return;}
+  if(hdmi_low_stock())return;
+  /* HDMI has no 480i/576i mode to switch to (the live request is refused),
+   * so only save the SD family default. Observed 2026-11-25: with
+   * tvSystem=1 the console came up in HDMI 576p after a reboot. */
+  int rc=sd_default_save(registry_request,NULL,target);app_log("HDMI: saved SD default target=%u rc=%d",target,rc);
+  if(rc){status("Default could not be saved",rc==-2?"webMAN did not verify recovery of the old registry setting. Check /setting/display/tvSystem before rebooting.":
+   "webMAN must be running with xRegistry access to save the boot default.");return;}
+  status(target==5?"576i / PAL default saved":"480i / NTSC default saved",
+   target==5?"HDMI 240p/288p (if it was active) is off. After a reboot the console uses the PAL family (HDMI 576p, AV Multi Out 576i).":
+             "HDMI 240p/288p (if it was active) is off. After a reboot the console uses the NTSC family (HDMI 480p, AV Multi Out 480i).");
+  return;
+ }
+ if(inspect()){status("Switch stopped",patch.error[0]?patch.error:"Output query failed");return;}
  if(switch_stock_begin(&flow,target,state.displayMode.resolution,analog())){status("Switch stopped",flow.error);return;}
  if(!confirm_picture(target==5?"Stock 576i / 50 Hz. Cross also saves this boot default.":"Stock 480i / 60 Hz. Cross also saves this boot default.")){recover_picture();return;}
  int rc=sd_default_save(registry_request,NULL,target);app_log("Saved SD default target=%u rc=%d",target,rc);
+ if(rc==-1){
+  /* Nothing was saved, or the old value was put back and verified. The user
+   * confirmed this picture, so keep it instead of returning to 240p (#8). */
+  switch_keep(&flow);clear_flag(ENFORCER_FLAG);
+  app_log("Stock selected; boot default not saved; background correction disarmed");
+  status(target==5?"576i active; boot default not saved":"480i active; boot default not saved",
+   "Stock timing is active now and background correction is stopped. webMAN must be running with xRegistry access to save the boot default.");
+  return;
+ }
  if(rc){
   int recovered=switch_revert(&flow);
   status("Default could not be saved",rc==-2?"webMAN did not verify recovery of the old registry setting. Check /setting/display/tvSystem before rebooting.":
@@ -1425,8 +1556,8 @@ static int write_text(const char *path,const char *buf,size_t len)
  (void)path;(void)buf;(void)len;return -1;
 #endif
 }
-/* *loaded = slot of the running plugin (1..6) or 0; *empty = first free slot or 0. */
-static int rgbdvd_slots(unsigned *loaded,unsigned *empty)
+/* *loaded = slot of the named plugin (1..6) or 0; *empty = first free slot or 0. */
+static int vsh_slots(const char *module,unsigned *loaded,unsigned *empty)
 {
  *loaded=*empty=0;
  for(unsigned slot=1;slot<=6;slot++){
@@ -1435,28 +1566,28 @@ static int rgbdvd_slots(unsigned *loaded,unsigned *empty)
   name[95]=path[255]=0;
   if(rc&&(uint32_t)rc!=UINT32_C(0x80010006))return -1;
   if((uint32_t)rc==UINT32_C(0x80010006)||(!name[0]&&!path[0])){if(!*empty)*empty=slot;continue;}
-  if(!strcmp(name,"disc_rgb_fix"))*loaded=slot;
+  if(!strcmp(name,module))*loaded=slot;
  }
  return 0;
 }
 /* 1 = listed in boot_plugins.txt, 0 = not listed or file absent, -1 = unreadable. */
-static int rgbdvd_boot_state(void)
+static int boot_state(const char *path)
 {
  static char text[BOOT_LIST_CAPACITY];size_t len=0;
  int rc=read_text(BOOT_LIST,text,sizeof(text),&len);
  if(rc==1)return 0;
  if(rc)return -1;
- return bp_find(text,len,RGBDVD_DST);
+ return bp_find(text,len,path);
 }
 static void rgbdvd_load_now(void)
 {
  if(copy_verified(RGBDVD_SRC,RGBDVD_DST)){status("RGB DVD fix not installed","Could not copy disc_rgb_fix.sprx to /dev_hdd0/plugins. Reinstall CRT Toolset (the file ships in the package) and check free space.");return;}
  unsigned loaded,empty;
- if(rgbdvd_slots(&loaded,&empty)){status("Plugin slots unreadable","Could not inspect the VSH plugin slots. webMAN/Cobra must be running.");return;}
+ if(vsh_slots("disc_rgb_fix",&loaded,&empty)){status("Plugin slots unreadable","Could not inspect the VSH plugin slots. webMAN/Cobra must be running.");return;}
  if(loaded){status("Already loaded","The RGB DVD fix is already running. Start a DVD or Blu-ray; it stays RGB until reboot (or turn on Load at every boot).");return;}
  if(!empty){status("No free plugin slot","All VSH plugin slots are in use. Nothing was unloaded. Reboot, then try again.");return;}
  int rc=load_vsh_plugin(empty,RGBDVD_DST);
- unsigned now_loaded=0,ignored=0;int scan=rgbdvd_slots(&now_loaded,&ignored);
+ unsigned now_loaded=0,ignored=0;int scan=vsh_slots("disc_rgb_fix",&now_loaded,&ignored);
  app_log("RGB DVD fix load slot=%u rc=%08x verified_slot=%u scan=%d",empty,(unsigned)rc,now_loaded,scan);
  if(rc||scan||!now_loaded){status("RGB DVD fix did not load","The plugin load failed or could not be verified. Nothing else changed. See /dev_hdd0/tmp/ps3_240p.log.");return;}
  status("RGB DVD fix loaded","Set Video Output to AV MULTI / SCART with RGB. Start a DVD or Blu-ray from the XMB: the picture should stay RGB (no green/purple) until the console reboots.\n\nIt writes a log to /dev_hdd0/tmp/disc_rgb_fix.log. Turn on Load at every boot to keep it after a reboot.");
@@ -1465,7 +1596,7 @@ static void rgbdvd_load_now(void)
  * boot_plugins.txt.crt-backup, the list is rewritten and read back, and the
  * original text is written back if the readback differs. (LV2 cannot rename
  * over an existing file, so there is no write-then-rename step.) */
-static int rgbdvd_boot_set(int enable)
+static int boot_set(const char *path,int enable)
 {
  static char text[BOOT_LIST_CAPACITY],orig[BOOT_LIST_CAPACITY],check[BOOT_LIST_CAPACITY];
  size_t len=0,check_len=0;
@@ -1473,14 +1604,14 @@ static int rgbdvd_boot_set(int enable)
  if(existed<0)return -1;
  size_t orig_len=len;memcpy(orig,text,len);
  if(!existed){int bsize=0;if(!file_digest(BOOT_LIST_BACKUP,&bsize)&&write_text(BOOT_LIST_BACKUP,text,len))return -2;}
- if(enable){len=bp_add(text,len,sizeof(text),RGBDVD_DST);if(!len)return -3;}
- else len=bp_remove(text,len,RGBDVD_DST);
+ if(enable){len=bp_add(text,len,sizeof(text),path);if(!len)return -3;}
+ else len=bp_remove(text,len,path);
  if(write_text(BOOT_LIST,text,len)||read_text(BOOT_LIST,check,sizeof(check),&check_len)!=0||
     check_len!=len||memcmp(check,text,len)){
   (void)write_text(BOOT_LIST,orig,orig_len);
   return -4;
  }
- return rgbdvd_boot_state()==(enable?1:0)?0:-5;
+ return boot_state(path)==(enable?1:0)?0:-5;
 }
 static void resolutions_menu(void)
 {
@@ -1489,6 +1620,7 @@ static void resolutions_menu(void)
   const char *options[]={
    "Test SNES 256 width NTSC 240p (15-second recovery)",
    "Test SNES 256 width PAL 288p (15-second recovery)",
+   "Test arcade 384 width NTSC 240p (EXPERIMENTAL)",
    "Test standard 240p / Mega Drive 320",
    "Test standard 288p / Mega Drive 320 PAL",
    "About these resolutions",
@@ -1509,9 +1641,13 @@ static void resolutions_menu(void)
     status("SNES 256 width PAL","Same as the NTSC preset (1.25x wider pixels, 10 ticks per SNES pixel at 2x, 72 px cut each side) on PAL 288p / 50 Hz. Press Cross within 15 seconds to keep it until reboot. For PAL SNES games at 2x (512 px), centred.");
     clock_preset=CLOCK_PRESET_SNES_PAL;test_mode(MODE_288P_PAL);clock_preset=CLOCK_PRESET_NONE;
    }
-   else if(selected==2)test_mode(MODE_240P_NTSC);
-   else if(selected==3)test_mode(MODE_288P_PAL);
-   else if(selected==4)status("15 kHz resolutions","The PS3's analog encoder runs from a fixed 54 MHz clock, so these modes change how long each framebuffer pixel lasts, not the clock or the 15 kHz line rate.\n\nStandard 240p: 4 ticks per pixel (13.5 MHz). A Mega Drive 320-wide game at 2x (640 px) is already pixel-exact.\n\nSNES 256 width: 5 ticks per pixel. A SNES game at 2x (512 px) gets 10 ticks per SNES pixel, matching the real console; no uneven columns in text.\n\nBoth presets exist for NTSC 240p and PAL 288p; SNES pixel width is the same on both (about 1% apart). Mega Drive H32 (256-wide) games also use the SNES preset.\n\nThe framebuffer stays 720 wide for every app, so the emulator must draw at an exact 2x, centred.\n\nExperimental: tested on the owner's console only.");
+   else if(selected==2){
+    status("Arcade 384 width (EXPERIMENTAL)","NOT YET TESTED on any console. Pixels last 6 ticks (1.5x wider), so a 384-wide arcade game (CPS1/CPS2) drawn at 1x width has even columns. The picture is about 11% narrower than on the real board. Only the middle 480 of the 720 framebuffer pixels are shown, so this menu and the XMB lose 120 px on each side.\n\nNext: the picture changes. Press Cross within 15 seconds to keep it until reboot, or wait to restore.\n\nRetroArch: aspect ratio Custom, integer scale off, viewport 384x448 at X 168, Y 16.");
+    clock_preset=CLOCK_PRESET_ARCADE;test_mode(MODE_240P_NTSC);clock_preset=CLOCK_PRESET_NONE;
+   }
+   else if(selected==3)test_mode(MODE_240P_NTSC);
+   else if(selected==4)test_mode(MODE_288P_PAL);
+   else if(selected==5)status("15 kHz resolutions","The PS3's analog encoder runs from a fixed 54 MHz clock, so these modes change how long each framebuffer pixel lasts, not the clock or the 15 kHz line rate.\n\nStandard 240p: 4 ticks per pixel (13.5 MHz). A Mega Drive 320-wide game at 2x (640 px) is already pixel-exact.\n\nSNES 256 width: 5 ticks per pixel. A SNES game at 2x (512 px) gets 10 ticks per SNES pixel, matching the real console; no uneven columns in text.\n\nBoth presets exist for NTSC 240p and PAL 288p; SNES pixel width is the same on both (about 1% apart). Mega Drive H32 (256-wide) games also use the SNES preset.\n\nThe framebuffer stays 720 wide for every app, so the emulator must draw at an exact 2x, centred.\n\nExperimental: tested on the owner's console only.");
    else break;
   }
  }
@@ -1520,8 +1656,8 @@ static void rgbdvd_menu(void)
 {
  int selected=0;
  while(!exiting){
-  unsigned loaded=0,empty=0;(void)rgbdvd_slots(&loaded,&empty);
-  int boot=rgbdvd_boot_state();
+  unsigned loaded=0,empty=0;(void)vsh_slots("disc_rgb_fix",&loaded,&empty);
+  int boot=boot_state(RGBDVD_DST);
   char l0[80],l1[80];
   snprintf(l0,sizeof(l0),"Load now until reboot: %s",loaded?"loaded":"not loaded");
   snprintf(l1,sizeof(l1),"Load at every boot: %s",boot==1?"ON (select to turn off)":boot==0?"OFF (select to turn on)":"unknown");
@@ -1539,7 +1675,7 @@ static void rgbdvd_menu(void)
     if(boot<0){status("boot_plugins.txt unreadable","The plugin list could not be read, so it was not changed.");continue;}
     int enable=boot!=1;
     if(enable&&copy_verified(RGBDVD_SRC,RGBDVD_DST)){status("RGB DVD fix not installed","Could not copy disc_rgb_fix.sprx to /dev_hdd0/plugins, so boot loading was not enabled.");continue;}
-    int rc=rgbdvd_boot_set(enable);
+    int rc=boot_set(RGBDVD_DST,enable);
     app_log("RGB DVD boot %s rc=%d",enable?"enable":"disable",rc);
     if(rc)status("Boot setting not changed",rc==-3?"boot_plugins.txt has no room for another line. Nothing was changed.":"The plugin list could not be updated and verified. The original file is kept (a first-time backup is boot_plugins.txt.crt-backup).");
     else status(enable?"Load at boot: ON":"Load at boot: OFF",enable?"Added /dev_hdd0/plugins/disc_rgb_fix.sprx to /dev_hdd0/boot_plugins.txt. It takes effect on the next reboot. The plugin starts 5 seconds after boot and only acts when a DVD/Blu-ray starts.\n\nTo undo: select this option again, or delete that line. If the console ever fails to boot after adding any plugin, start Recovery Mode and choose Restart System; on Evilnat this boots without plugins.":"Removed the plugin line from /dev_hdd0/boot_plugins.txt. It stays loaded until the next reboot.");
@@ -1548,6 +1684,72 @@ static void rgbdvd_menu(void)
    else break;
   }
  }
+}
+/* ---- PS1 games: automatic 240p/288p ---------------------------------------
+ * crt_ps1_auto.sprx reads the running PS1 emulator's video mode and changes the
+ * SD timing to match (docs/PS1_MODE_SWITCH.md). On unless PS1_OFF exists. */
+#define PS1_SRC "/dev_hdd0/game/PS240P001/USRDIR/crt_ps1_auto.sprx"
+#define PS1_DST "/dev_hdd0/plugins/crt_ps1_auto.sprx"
+/* 0 running, 1 started now, 2 no free slot, -1 failed. */
+static int ps1_start(void)
+{
+ unsigned loaded=0,empty=0,check=0,ignored=0;
+ if(copy_verified(PS1_SRC,PS1_DST)||vsh_slots("crt_ps1_auto",&loaded,&empty))return -1;
+ if(loaded)return 0;
+ if(!empty)return 2;
+ int rc=load_vsh_plugin(empty,PS1_DST),scan=vsh_slots("crt_ps1_auto",&check,&ignored);
+ app_log("PS1 auto load slot=%u rc=%08x verified_slot=%u scan=%d",empty,(unsigned)rc,check,scan);
+ return rc||scan||!check?-1:1;
+}
+static void ps1_boot(int enable)
+{
+ int rc=boot_set(PS1_DST,enable);app_log("PS1 auto boot %s rc=%d",enable?"enable":"disable",rc);
+ if(rc)status("Startup setting not changed",rc==-3?"boot_plugins.txt has no room for another line. Nothing was changed.":"The plugin list could not be updated and verified. The original file is kept (a first-time backup is boot_plugins.txt.crt-backup).");
+ else status(enable?"Start with the PS3: ON":"Start with the PS3: OFF",enable?"Automatic 240p for PS1 games now starts with the PS3. You do not need to open CRT Toolset first.\n\nThis added one line to /dev_hdd0/boot_plugins.txt. If the console ever fails to boot after adding any plugin, start Recovery Mode and choose Restart System; on Evilnat this boots without plugins.":"Automatic 240p for PS1 games now starts only after you open CRT Toolset.");
+}
+static void ps1_menu(void)
+{
+ int selected=0;
+ while(!exiting){
+  unsigned loaded=0,empty=0;(void)vsh_slots("crt_ps1_auto",&loaded,&empty);
+  int on=!flag_present(PS1_OFF),boot=boot_state(PS1_DST);
+  char l1[80],title[160];
+  snprintf(l1,sizeof(l1),"%s Start with the PS3",boot==1?"[X]":boot==0?"[ ]":"[?]");
+  snprintf(title,sizeof(title),"PS1 games\n%s",!on?"Automatic switching is off":loaded?"Ready. Start a PS1 game":"Not running");
+  const char *options[]={on?"[X] Automatic 240p / 288p in games":"[ ] Automatic 240p / 288p in games",l1,"About","Back"};
+  const int count=(int)(sizeof(options)/sizeof(options[0]));
+  ui_view v={0};v.title=title;v.items=options;v.count=count;v.selected=selected;v.page=-1;
+  if(frame(&v))break;
+  unsigned key=input();
+  if(key&CIRCLE)break;
+  if(key&UP)selected=(selected+count-1)%count;
+  if(key&DOWN)selected=(selected+1)%count;
+  if(key&CROSS){
+   if(selected==0){
+    if(on){write_flag(PS1_OFF);if(!flag_present(PS1_OFF))status("Setting not saved","Could not write to /dev_hdd0/tmp. Automatic switching is still on.");}
+    else{
+     clear_flag(PS1_OFF);int rc=ps1_start();
+     if(rc==2)status("No free plugin slot","All VSH plugin slots are in use. Nothing was unloaded. Reboot, then open CRT Toolset again.");
+     else if(rc<0)status("PS1 switching did not start","The plugin could not be copied, loaded or verified. Nothing else changed. See /dev_hdd0/tmp/ps3_240p.log.");
+    }
+    app_log("PS1 auto switching %s",on?"off":"on");
+   }
+   else if(selected==1){
+    if(boot<0)status("boot_plugins.txt unreadable","The plugin list could not be read, so it was not changed.");
+    else if(boot==0&&copy_verified(PS1_SRC,PS1_DST))status("Plugin not installed","Could not copy crt_ps1_auto.sprx to /dev_hdd0/plugins, so nothing was changed. Reinstall CRT Toolset and check free space.");
+    else ps1_boot(boot!=1);
+   }
+   else if(selected==2)status("PS1 games / about","Many PS1 games use 240p (288p on PAL) while playing and 480i (576i) in menus. With this on, the PS3 output follows the game: real 240p with scanlines in 240p scenes, normal 480i in 480i scenes. When the game closes, the mode you had before returns.\n\nNeeds AV MULTI at 480i or 576i. HDMI is not changed. The game and its emulator are not modified. A kept SNES or arcade width preset turns it off until you select another mode.\n\nLog: /dev_hdd0/tmp/crt_ps1_auto.log");
+   else break;
+  }
+ }
+}
+/* Runs once per app start, without a question (owner decision, 2026-12-31).
+ * The boot list is only changed from the PS1 games menu. */
+static void ps1_startup(void)
+{
+ if(flag_present(PS1_OFF)){app_log("PS1 auto switching is off");return;}
+ app_log("PS1 auto start rc=%d",ps1_start());
 }
 int main(void)
 {
@@ -1589,9 +1791,7 @@ int main(void)
   * Recheck timing memory, or occurs when starting a timing test. */
  app_log("UI ready; LV1 inspection deferred until selected");
  const char *items[]={
-  "Test 240p 60Hz (15-second recovery)",
   "Enable 240p 60Hz + background enforcer",
-  "Test PAL 288p 50Hz (15-second recovery)",
   "Enable 288p 50Hz + background enforcer",
   "Stock 480i 60Hz + save boot default",
   "Stock 576i 50Hz + save boot default",
@@ -1609,11 +1809,12 @@ int main(void)
 #ifdef CRT_ENABLE_CUSTOM_HDMI
   "HDMI custom resolutions",
 #endif
+  "PS1 games (automatic 240p / 288p)",
   "SCART RGB DVD fix",
   "Exit to XMB"
  };
  const int item_count=(int)(sizeof(items)/sizeof(items[0]));
- int selected=0,cached_ntsc=STATE_UNKNOWN,cached_pal=STATE_UNKNOWN,outcome=0;
+ int selected=0,cached_ntsc=STATE_UNKNOWN,cached_pal=STATE_UNKNOWN,outcome=0,ps1_checked=0;
  uint64_t next_memory_poll=0;
  while(!exiting){
 #ifdef CRT_ENABLE_HD540
@@ -1628,6 +1829,7 @@ int main(void)
   if(frame(&view)){app_log("Frame loop stopped: exit_request=%d gpu_ok=%d",exiting,gpu_ok);if(!exiting)outcome=1;break;}
   /* Complete the first pair before accepting a choice, including quit. */
   if(submitted_frames<2||completed_frames<2)continue;
+  if(!ps1_checked){ps1_checked=1;ps1_startup();}
   if(now()>=next_heartbeat){app_log("Menu alive: frames=%u completed=%u system_menu=%d",submitted_frames,completed_frames,system_menu);next_heartbeat=now()+15000000;}
   unsigned key=input();
   if(pattern_mode){
@@ -1641,38 +1843,37 @@ int main(void)
    if(pc_pending&&selected!=item_count-1){status("Preset recovery pending","Exit to XMB and wait for automatic restoration before another display change.");continue;}
 #endif
 #ifdef CRT_ENABLE_HD540
-   if(hd_pending_sequence&&(selected<=6||selected==9)){
+   if(hd_pending_sequence&&(selected<=4||selected==7)){
     status("HD recovery pending","Wait for confirmed stock recovery or reboot before another timing/gamma change.");continue;
    }
 #endif
 #ifdef CRT_ENABLE_CUSTOM_HDMI
-   if(selected<=6&&custom_resident()>0){
+   if(selected<=4&&custom_resident()>0){
     hc_reply hdmi;
     if(custom_reply(&hdmi)||(hdmi.state!=HC_IDLE&&hdmi.state!=HC_DONE&&hdmi.state!=HC_REFUSED)){
      status("HDMI mode still active","Use HDMI custom resolutions > Restore stock output before selecting an SD mode.");continue;
     }
    }
 #endif
-   if(selected==0)test_mode(MODE_240P_NTSC);
-   else if(selected==1)enable_mode(4);
-   else if(selected==2)test_mode(MODE_288P_PAL);
-   else if(selected==3)enable_mode(5);
-   else if(selected==4)stock_mode(4);
-   else if(selected==5)stock_mode(5);
-   else if(selected==6)resolutions_menu();
-   else if(selected==7)diagnostics();
-   else if(selected==8){pattern_mode=1;app_log("Geometry pattern shown; content=%u lines",(unsigned)active_raster_height());}
-   else if(selected==9)gamma_menu();
-   else if(selected==10){int rc=inspect();status(rc?"Memory unavailable":"Memory checked",rc?patch.error:"All target records are recognized. No memory writes performed.");}
+   if(selected==0)enable_mode(4);
+   else if(selected==1)enable_mode(5);
+   else if(selected==2)stock_mode(4);
+   else if(selected==3)stock_mode(5);
+   else if(selected==4)resolutions_menu();
+   else if(selected==5)diagnostics();
+   else if(selected==6){pattern_mode=1;app_log("Geometry pattern shown; content=%u lines",(unsigned)active_raster_height());}
+   else if(selected==7)gamma_menu();
+   else if(selected==8){int rc=inspect();status(rc?"Memory unavailable":"Memory checked",rc?patch.error:"All target records are recognized. No memory writes performed.");}
 #ifdef CRT_ENABLE_HD540
-   else if(selected==11)hd_menu();
+   else if(selected==9)hd_menu();
 #endif
 #ifdef CRT_ENABLE_PRESETS
-   else if(selected==11)pc_menu();
+   else if(selected==9)pc_menu();
 #endif
 #ifdef CRT_ENABLE_CUSTOM_HDMI
-   else if(selected==11)custom_menu();
+   else if(selected==9)custom_menu();
 #endif
+   else if(selected==item_count-3)ps1_menu();
    else if(selected==item_count-2)rgbdvd_menu();
    else break;
    next_memory_poll=0;

@@ -56,9 +56,12 @@ def analyze(data, sequence):
                 consumer_stable_records=sum(r["consumer_stable"] for r in rows), rows=rows)
 
 
-def collect(host):
+def collect(host, stock_session=False):
     import ipaddress
     host = str(ipaddress.IPv4Address(host))
+    base = BASE + "_session" if stock_session else BASE
+    module = "crt_audio_session" if stock_session else "crt_ps1_audio"
+    ready = ".v1.ready" if stock_session else ".v2.ready"
     folder = ROOT / "local_only/ps1_audio" / datetime.now().strftime("resident-%Y%m%d-%H%M%S")
     folder.mkdir(parents=True, exist_ok=False)
     with ftplib.FTP(host, timeout=8) as ftp:
@@ -74,28 +77,32 @@ def collect(host):
             return out.getvalue()
         with urlopen(f"http://{host}/vshplugin.ps3mapi", timeout=8) as response:
             slots = parse_slots(response.read().decode("utf-8", errors="replace"))
-        matching = [s for s in slots.values() if s["name"] == "crt_ps1_audio" and s["path"] == BASE + ".sprx"]
-        if len(matching) != 1 or read(BASE + ".v2.ready", True) is None:
+        matching = [s for s in slots.values() if s["name"] == module and s["path"] == base + ".sprx"]
+        if len(matching) != 1 or read(base + ready, True) is None:
             raise ValueError("Resident v2 audio diagnostic not confirmed")
-        local = ROOT / "build/ps1-audio/plugin/crt_ps1_audio.sprx"
-        if not local.exists() or read(BASE + ".sprx") != local.read_bytes():
+        local = ROOT / ("build/ps1-audio-session/plugin/crt_ps1_audio.sprx" if stock_session else "build/ps1-audio/plugin/crt_ps1_audio.sprx")
+        if not local.exists() or read(base + ".sprx") != local.read_bytes():
             raise ValueError("Resident diagnostic file differs from local checked build")
-        oldq, oldr = read(BASE + ".request", True), read(BASE + ".reply", True)
+        oldq, oldr = read(base + ".request", True), read(base + ".reply", True)
         if oldq is not None:
-            if oldr is None or len(oldr) != 16 or len(oldq) != 16 or oldq[:8] != oldr[:8] or struct.unpack(">4I", oldr)[2] not in (5, 6):
+            if oldr is None or len(oldr) != 16 or len(oldq) != 16 or oldq[:8] != oldr[:8]:
                 raise ValueError("Previous diagnostic request is not acknowledged as finished")
+            state = struct.unpack(">4I", oldr)[2]
+            accepted_session = stock_session and struct.unpack(">4I", oldq)[2:] == (5, 0) and struct.unpack(">4I", oldr)[2:] == (10, 90)
+            if state not in (5, 6) and not accepted_session:
+                raise ValueError("Previous diagnostic action is neither finished nor an acknowledged stock session")
         sequence = secrets.randbelow(0xFFFFFFFE) + 1
         request = struct.pack(">4I", MAGIC, sequence, 4, 0)
-        staging = BASE + f".request.stage.{sequence}"
+        staging = base + f".request.stage.{sequence}"
         ftp.storbinary("STOR " + staging, io.BytesIO(request))
         if read(staging) != request:
             raise ValueError("Staged request verification failed")
         if oldq is not None:
-            ftp.rename(BASE + ".request", BASE + f".request.{sequence}.prev")
-        ftp.rename(staging, BASE + ".request")
+            ftp.rename(base + ".request", base + f".request.{sequence}.prev")
+        ftp.rename(staging, base + ".request")
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            reply = read(BASE + ".reply", True)
+            reply = read(base + ".reply", True)
             if reply and len(reply) == 16:
                 magic, seq, state, detail = struct.unpack(">4I", reply)
                 if magic == MAGIC and seq == sequence:
@@ -105,9 +112,9 @@ def collect(host):
             time.sleep(.2)
         else:
             raise ValueError("Collection acknowledgement timed out; no replacement request sent")
-        data = read(BASE + f".{sequence}.pcm")
+        data = read(base + f".{sequence}.pcm")
         (folder / "snapshots.pcm").write_bytes(data)
-        (folder / "helper.log").write_bytes(read(BASE + ".log"))
+        (folder / "helper.log").write_bytes(read(base + ".log"))
     report = analyze(data, sequence)
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "rows"}, indent=2))
@@ -117,4 +124,6 @@ def collect(host):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ip", required=True)
-    collect(parser.parse_args().ip)
+    parser.add_argument("--stock-session", action="store_true", help="Read-only collection from the separately armed developer STOCK-session helper")
+    args = parser.parse_args()
+    collect(args.ip, args.stock_session)

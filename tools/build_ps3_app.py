@@ -56,7 +56,7 @@ def main(sdk_path: str, experimental_hd540=False, pid_compatibility=False, displ
         version = "01.45"
     if display_presets or hdmi_custom:
         helper = ROOT / "build/pid-compat/plugin/vsh_240p.sprx"
-        version = "01.83" if sd_timing_fix else "01.73" if hdmi_custom else "01.71" if xga_presets else "01.70"
+        version = "01.90" if sd_timing_fix else "01.73" if hdmi_custom else "01.71" if xga_presets else "01.70"
         probe = ROOT / ("build/hdmi-custom/plugin/vsh_240p.sprx" if hdmi_custom else "build/xga-probe/plugin/vsh_240p.sprx" if xga_presets else "build/display-probe/plugin/vsh_240p.sprx")
         if not probe.exists():
             raise FileNotFoundError(f"Build the matching preset helper first: {probe}")
@@ -87,7 +87,7 @@ def main(sdk_path: str, experimental_hd540=False, pid_compatibility=False, displ
     run("cmake", "-S", ROOT / "app", "-B", app_build_dir, "-G", "Ninja",
         f"-DCMAKE_TOOLCHAIN_FILE={toolchain_cmake}",
         f"-DCRT_ENABLE_HD540={'ON' if experimental_hd540 else 'OFF'}",
-        f"-DCRT_APP_VERSION={'1.6.2-dev1' if sd_timing_fix else '1.6.0-dev4' if hdmi_custom else '1.4.4-rc2' if audio_diagnostic else '1.6.0-dev2' if xga_presets else '1.6.0-dev1' if display_presets else '1.4.4-rc1' if pid_compatibility else ''}",
+        f"-DCRT_APP_VERSION={'1.7.0' if sd_timing_fix else '1.6.0-dev4' if hdmi_custom else '1.4.4-rc2' if audio_diagnostic else '1.6.0-dev2' if xga_presets else '1.6.0-dev1' if display_presets else '1.4.4-rc1' if pid_compatibility else ''}",
         f"-DCRT_ENABLE_PRESETS={'ON' if display_presets else 'OFF'}",
         f"-DCRT_ENABLE_XGA={'ON' if xga_presets else 'OFF'}",
         f"-DCRT_ENABLE_CUSTOM_HDMI={'ON' if hdmi_custom else 'OFF'}")
@@ -134,6 +134,9 @@ def main(sdk_path: str, experimental_hd540=False, pid_compatibility=False, displ
     weeb = ROOT / "app" / "assets" / "third_party" / "weeblabs"
     shutil.copyfile(weeb / "disc_rgb_fix.sprx", usr_dir / "disc_rgb_fix.sprx")
     shutil.copyfile(weeb / "LICENSE.txt", usr_dir / "WeebLabs-LICENSE.txt")
+    # PS1 240p/480i switcher (docs/PS1_MODE_SWITCH.md), built from this tree.
+    run(sys.executable, "-B", ROOT / "experiments/ps1_switch/build.py", "--auto")
+    shutil.copyfile(ROOT / "build/ps1-auto/plugin/crt_ps1_auto.sprx", usr_dir / "crt_ps1_auto.sprx")
     if display_presets or hdmi_custom:
         probe_name = "crt_hdmi_custom.sprx" if hdmi_custom else "crt_xga_probe.sprx" if xga_presets else "crt_display_probe.sprx"
         shutil.copyfile(probe, usr_dir / probe_name)
@@ -153,7 +156,7 @@ def main(sdk_path: str, experimental_hd540=False, pid_compatibility=False, displ
     if hdmi_custom:
         out_pkg = deliverables_dir / "CRT-Toolset-1.6.0-dev4.pkg"
     if sd_timing_fix:
-        out_pkg = deliverables_dir / "CRT-Toolset-1.6.2-dev1.pkg"
+        out_pkg = deliverables_dir / "CRT-Toolset-1.7.0.pkg"
 
     run(pkg_tool, "--contentid", CONTENT_ID, f"{staging_dir}/", out_pkg)
     run(finalize_tool, out_pkg)
@@ -242,6 +245,6 @@ if __name__ == "__main__":
     variants.add_argument("--xga-presets", action="store_true", help="Build isolated CFW XGA plus native PC preset menu under build/xga-presets")
     variants.add_argument("--hdmi-custom", action="store_true", help="Build unified HDMI confirmation/enforcement development app")
     variants.add_argument("--audio-diagnostic", action="store_true", help="Build isolated SD v1.4.4-rc2 with bounded read-only PS1 audio diagnostics")
-    variants.add_argument("--sd-timing-fix", action="store_true", help="Build v1.6.0-dev5 (dev4 feature set) with the relaxed single-SD-family timing gate")
+    variants.add_argument("--sd-timing-fix", action="store_true", help="Build the current release (all features, relaxed single-SD-family timing gate)")
     args = parser.parse_args()
     main(args.sdk, args.experimental_hd540, args.pid_compatibility, args.display_presets, args.audio_diagnostic, args.xga_presets, args.hdmi_custom, args.sd_timing_fix)

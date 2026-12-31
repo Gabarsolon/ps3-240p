@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 #define MAGIC 0x41554431u
-#define BASE "/dev_hdd0/tmp/crt_ps1_audio"
+#define BASE PS1_AUDIO_BASE
 typedef struct {uint32_t magic,sequence,action,value;} packet;
 static atomic_int running;
 static sys_ppu_thread_t worker_id;
@@ -26,6 +26,28 @@ static unsigned seen;
 static uint64_t deadline;
 static vsh_video_state saved;
 static int (*update)(unsigned,uint32_t,uint32_t,uint32_t,uint32_t,void *,int);
+static void note(const char *,unsigned);
+static void answer(unsigned,unsigned,unsigned);
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+static uint64_t session_deadline,session_log_at;
+/* Same normal soft reboot used by webMAN (main.c and cmd/restart.h):
+ * https://github.com/aldostools/webMAN-MOD/blob/master/main.c#L152-L155
+ * This isolated STOCK-mode session needs time for normal PS1 startup.
+ * Its timer ends in a reboot, so it never restores obsolete XMB buffers
+ * over a running game. The saved boot output is never changed.
+ */
+static void soft_boot(void)
+{
+ session_deadline=0;note("stock_session_soft_reboot",0);
+#ifndef PS1_AUDIO_HOST_TEST
+ lv2syscall3(379,0x0200,0,0);
+#else
+ mock_audio_soft_reboot();
+#endif
+ /* A successful reboot does not return to this worker. */
+ halted=1;answer(seen,7,2);
+}
+#endif
 static void __attribute__((noinline,noreturn)) exit_thread(void)
 {
 #ifndef PS1_AUDIO_HOST_TEST
@@ -88,6 +110,18 @@ static void restore(void)
 static void tick(void)
 {
  uint64_t now=sys_time_get_system_time();vsh_video_state live;
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+ if(session_deadline){
+  if(now>=session_deadline||!atomic_load(&running)){soft_boot();return;}
+  if(now>=session_log_at){
+   session_log_at=now+UINT64_C(1000000);
+   if(!vsh_video_query(&live)){
+    note("session_flags",live.flags);note("session_mode",live.mode);
+    note("session_raw",(unsigned)live.raw[8]<<24|(unsigned)live.raw[9]<<16|(unsigned)live.raw[10]<<8|live.raw[11]);
+   }
+  }
+ }
+#endif
  if(active==1&&now>=deadline)restore();
  if(active==2){
   if(!vsh_video_query(&live)&&same(&saved,&live)){active=0;answer(seen,5,0);}
@@ -104,10 +138,26 @@ static void tick(void)
   return;
  }
  seen=q.sequence;
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+ if(session_deadline&&q.action==3&&!q.value){soft_boot();return;}
+#endif
  if(q.action==4&&!q.value&&!halted){
   int rc=identity();if(!rc)rc=ps1_pcm_collect(seen);
   answer(seen,rc?6:5,(unsigned)rc);return;
  }
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+ if(q.action==5&&!q.value&&!halted&&!session_deadline){
+  if(prepare()){answer(seen,6,1);return;}
+  /* Console-side recovery is armed BEFORE the stock connector change. */
+  session_deadline=now+UINT64_C(90000000);session_log_at=now;
+  uint32_t flags=(saved.flags&0x0fc00000u)|0x10101u;
+  int rc=update(0,flags,4,saved.format,saved.pitch,0,1);
+  note("stock_game_session_submit",(unsigned)rc);
+  if(rc){session_deadline=0;active=1;restore();return;}
+  answer(seen,10,90);return; /* accepted session; recovery timer independent */
+ }
+ if(session_deadline){answer(seen,6,2);return;}
+#endif
  if(halted||q.value||q.action<1||q.action>2||prepare()){answer(seen,6,1);return;}
  if(q.action==1){answer(seen,5,0);return;}
  /* Native connector 1 = composite/S-video, output-head flag 0x100;
@@ -125,17 +175,23 @@ static void worker(void *unused)
 {
  (void)unused;
  (void)sysLv2FsOpen(BASE ".log",SYS_O_WRONLY|SYS_O_CREAT|SYS_O_TRUNC,&log_fd,0666,0,0);
- note("ps1_audio_control_v2",0);
+ note(PS1_AUDIO_START,0);
  if(vsh_video_bind()){note("bind_failed",1);halted=1;}
  (void)sysLv2FsUnlink(BASE ".request");(void)sysLv2FsUnlink(BASE ".reply");
- int fd=-1;if(!sysLv2FsOpen(BASE ".v2.ready",SYS_O_WRONLY|SYS_O_CREAT|SYS_O_TRUNC,&fd,0666,0,0))sysLv2FsClose(fd);
- while(atomic_load(&running)||active){sys_timer_usleep(100000);if(!atomic_load(&running)&&active==1)restore();tick();}
- (void)sysLv2FsUnlink(BASE ".v2.ready");if(log_fd>=0)sysLv2FsClose(log_fd);exit_thread();
+ int fd=-1;if(!sysLv2FsOpen(PS1_AUDIO_READY,SYS_O_WRONLY|SYS_O_CREAT|SYS_O_TRUNC,&fd,0666,0,0))sysLv2FsClose(fd);
+ while(atomic_load(&running)||active
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+       ||session_deadline
+#endif
+ ){
+  sys_timer_usleep(100000);if(!atomic_load(&running)&&active==1)restore();tick();
+ }
+ (void)sysLv2FsUnlink(PS1_AUDIO_READY);if(log_fd>=0)sysLv2FsClose(log_fd);exit_thread();
 }
 static void __attribute__((noinline)) start_worker(void)
 {
  atomic_store(&running,1);
- if(sysThreadCreate(&worker_id,worker,0,1100,65536,THREAD_JOINABLE,"crt_ps1_audio"))atomic_store(&running,0);
+ if(sysThreadCreate(&worker_id,worker,0,1100,65536,THREAD_JOINABLE,PS1_AUDIO_MODULE))atomic_store(&running,0);
 }
 int module_start(size_t argc,void *argv){(void)argc;(void)argv;start_worker();exit_thread();}
 int module_stop(size_t argc,void *argv)

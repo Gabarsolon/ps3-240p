@@ -2,10 +2,18 @@
 #ifndef HD540_PROTOCOL_H
 #define HD540_PROTOCOL_H
 #include <stdint.h>
+#ifdef CRT_HD540_COMPONENT
+/* Isolated component (AV MULTI, analog head 1) edition: own ABI and files. */
+#define HD540_MAGIC UINT32_C(0x48443543) /* HD5C */
+#define HD540_REQUEST "/dev_hdd0/tmp/crt_hd540c.request"
+#define HD540_REPLY "/dev_hdd0/tmp/crt_hd540c.reply"
+#define HD540_READY "/dev_hdd0/tmp/crt_hd540c.v1.ready"
+#else
 #define HD540_MAGIC UINT32_C(0x48443542) /* HD5I, rebuilt XMB source-pitch check */
 #define HD540_REQUEST "/dev_hdd0/tmp/crt_hd540.request"
 #define HD540_REPLY "/dev_hdd0/tmp/crt_hd540.reply"
 #define HD540_READY "/dev_hdd0/tmp/crt_hd540.v18.ready"
+#endif
 #define HD540_EXPERIMENTAL_VALUE 1u
 #define HD540_TEST_SECONDS 15u
 enum {HD540_INSPECT=1,HD540_TEST=2,HD540_CANCEL=3,HD540_ROUNDTRIP=4,HD540_HDMI_CONTROL=5,

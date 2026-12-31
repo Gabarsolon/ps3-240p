@@ -21,6 +21,12 @@ extern uint64_t mock_hd_time(void);
 #include <stdio.h>
 #include <string.h>
 
+/* AV cache head: 0 drives HDMI, 1 drives the analog AV MULTI encoder. */
+#ifdef CRT_HD540_COMPONENT
+#define HD_HEAD 1u
+#else
+#define HD_HEAD 0u
+#endif
 static patch_context transport;
 static hd540_patch patch;
 static hd540_hdmi hdmi;
@@ -90,6 +96,38 @@ static int prepare(void *u)
  cleanup_since=0;
  if(flag("/dev_hdd0/tmp/240p_enforcer.on"))return fail("Disable SD enforcement and reboot before HD experiments");
  vsh_video_state s;
+#ifdef CRT_HD540_COMPONENT
+ if(vsh_video_query(&s))return fail("Native display query failed");
+ have_observed=0;observed(&s);
+ if(s.state!=0||s.raw[8]!=1||s.raw[9]!=1||(s.flags&0xff)==5||!(s.flags&0xff)||
+    (s.flags&0xf00)==0xf00||(s.flags&0x20000)||
+    s.pitch<1920*4u||s.pitch>=32768||(s.pitch&7))
+  return fail("Start with a single component 1080i 59.94/60Hz output");
+ memset(&transport,0,sizeof(transport));transport.read=read_ram;transport.write=write_ram;
+ if(patch_resolve(&transport))return fail(transport.error);
+ {
+  patch_cached_video video;
+  if(patch_read_cached_video(&transport,&video))return fail("AV head cache unavailable");
+  for(unsigned i=0;i<2;i++){
+   const patch_cached_head *h=&video.head[i];char event[64];
+   snprintf(event,sizeof(event),"hd_head%u st=%u vid=%x size=%ux%u",i,h->state,h->vid,h->width,h->height);
+   note(event,(h->active_lines<<16)|h->total_lines);
+  }
+  /* PROVEN live 2026-11-26: with HDMI unplugged, head 0 stays programmed at
+   * 720x480 (vid 5). It does not use the 1080i records; only refuse when it
+   * would share them. */
+  const patch_cached_head *h0=&video.head[0];
+  if(h0->state==2&&(h0->height==1080||h0->vid==7||h0->vid==0x12))
+   return fail("HDMI head also uses 1080i; unplug HDMI for the component test");
+ }
+ if(hd540_patch_resolve(&patch,&transport))return fail(patch.error);
+ if(hd540_scale_resolve(&scale,&transport))return fail(scale.error);
+ if(hd540_cache_resolve(&cache,&transport))return fail(cache.error);
+ if(hd540_patch_cache_head(&patch,0,HD_HEAD)!=1)return fail("Analog head is not the audited stock 1080i profile");
+ if(vsh_video_hd720(&alternate_flags,&alternate_mode))return fail("No verified component 720p transition is available");
+ if((alternate_flags&0xff)!=(s.flags&0xff))return fail("720p mapping changed the output connector");
+ baseline=s;note("hd_saved_mode",baseline.mode);note("hd_alt_flags",alternate_flags);note("hd_alt_mode",alternate_mode);return 0;
+#endif
  if(vsh_video_query(&s)||s.state!=0||s.raw[8]!=1||s.raw[9]!=1||
     (s.flags&0xff)!=5||(s.flags&0xf00)==0xf00||(s.flags&0x20000)||
     s.pitch<1920*4u||s.pitch>=32768||(s.pitch&7))
@@ -127,12 +165,12 @@ static int at_alternate(void *u)
  if(vsh_video_query(&s))return -1;
  observed(&s);
  if(s.state!=0)return 0;
- if((s.flags&0xff)!=5)return -1;
+ if((s.flags&0xff)!=(baseline.flags&0xff))return -1; /* Connector must not change. */
  /* Native request acceptance alone does not establish that the old 1080i
   * profile is inactive. Wait for the independently mapped AV head cache. */
  patch_cached_video video;
  if(patch_read_cached_video(&transport,&video))return -1;
- const patch_cached_head *h=&video.head[0];
+ const patch_cached_head *h=&video.head[HD_HEAD];
  char event[64];snprintf(event,sizeof(event),"hd_head vid=%x size=%ux%u",h->vid,h->width,h->height);
  note(event,(h->active_lines<<16)|h->total_lines);
  return s.raw[8]==2&&s.raw[9]==2&&s.mode==alternate_mode&&h->state==2&&h->width==1280&&h->height==720&&
@@ -144,6 +182,11 @@ static int apply(void *u,unsigned kind)
  if(kind!=HD540_TEST&&kind!=HD540_HDMI_CONTROL&&kind!=HD540_HDMI_720_CONTROL)return fail("Unknown HD patch kind");
  if(flag("/dev_hdd0/tmp/240p_enforcer.on"))return fail("SD enforcement was armed during the HD test");
  int rc;
+#ifdef CRT_HD540_COMPONENT
+ /* No HDMI AVI on the analog encoder: only the candidate is meaningful. */
+ if(kind!=HD540_TEST)return fail("HDMI AVI controls do not apply to component");
+ rc=0;
+#else
 #ifdef CRT_CUSTOM_HDMI
  /* 2026-11-15: forcing AVI VIC 0 made a Xiaomi monitor (and dev19's 720p
   * control) lose lock; stock AVI kept, monitor locked 1920x540@60. */
@@ -151,6 +194,7 @@ static int apply(void *u,unsigned kind)
 #endif
  rc=hd540_hdmi_apply(&hdmi);note("hd_avi_apply",(unsigned)rc);
  if(rc)return fail(hdmi.error);
+#endif
  if(kind==HD540_HDMI_CONTROL||kind==HD540_HDMI_720_CONTROL)return 0;
  cleanup_since=0;
  rc=hd540_patch_apply(&patch);note("hd_patch_apply",(unsigned)rc);if(rc)return rc;
@@ -177,9 +221,9 @@ static int at_original(void *u,int candidate)
  if(vsh_video_query(&s))return -1;
  observed(&s);
  if(s.state!=0)return 0;
- if((s.flags&0xff)!=5)return -1;
+ if((s.flags&0xff)!=(baseline.flags&0xff))return -1; /* Connector must not change. */
  if(s.raw[8]!=1||s.raw[9]!=1||s.mode!=baseline.mode||s.flags!=baseline.flags)return 0;
- int raster=hd540_patch_cache(&patch,candidate==1);if(raster!=1)return raster;
+ int raster=hd540_patch_cache_head(&patch,candidate==1,HD_HEAD);if(raster!=1)return raster;
  int scaled=hd540_scale_check(&scale,candidate==1);if(scaled!=1)return scaled;
  /* App exit can leave the old packed pitch visible until XMB rebuilds its
   * framebuffer during the mode round trip. Compare hardware with the live
@@ -189,7 +233,7 @@ static int at_original(void *u,int candidate)
  if(candidate==1||(!candidate&&cache.dirty)){
   patch_cached_video video;
   if(patch_read_cached_video(&transport,&video))return -1;
-  const patch_cached_head *head=&video.head[0];
+  const patch_cached_head *head=&video.head[HD_HEAD];
   if(source_pitch<1920*4u||source_pitch>=32768||(source_pitch&7))return -1;
   if(head->state!=2||head->width!=1920||head->height!=1080||
      (head->vid!=7&&head->vid!=0x12)||head->pitch!=source_pitch||s.format!=baseline.format)return 0;
@@ -220,6 +264,7 @@ static int at_original(void *u,int candidate)
 #endif
   if((values[pitch_index]&0xfff8u)!=source_pitch*2u)return 0;
  }
+#ifndef CRT_HD540_COMPONENT
  int vic=hd540_hdmi_vic(&hdmi);note("hd_avi_vic",(unsigned)vic);
  if(vic==-1)return -1;
  unsigned want_vic=candidate?0u:5u;
@@ -227,6 +272,7 @@ static int at_original(void *u,int candidate)
  if(candidate==1)want_vic=5u;
 #endif
  if((unsigned)vic!=want_vic)return 0;
+#endif
  if(!candidate&&cache.dirty){
   uint32_t values[HD540_CACHE_SAMPLES];int traced=hd540_cache_snapshot(&cache,values);
   if(traced!=1)return traced;
@@ -250,7 +296,12 @@ static int at_original(void *u,int candidate)
 }
 static int restore(void *u)
 {
+#ifdef CRT_HD540_COMPONENT
+ /* The HDMI AVI module is never resolved or written in this edition. */
+ (void)u;int a=hd540_patch_restore(&patch),b=0,d=hd540_scale_restore(&scale),e=hd540_cache_restore(&cache);
+#else
  (void)u;int a=hd540_patch_restore(&patch),b=hd540_hdmi_restore(&hdmi),d=hd540_scale_restore(&scale),e=hd540_cache_restore(&cache);
+#endif
  if(e)return fail(cache.error);if(d)return fail(scale.error);if(b)return fail(hdmi.error);return a;
 }
 static int ready(void *u)

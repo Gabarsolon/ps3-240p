@@ -99,11 +99,15 @@ int hd540_patch_apply(hd540_patch *p)
  return 0;
 }
 int hd540_patch_cache(hd540_patch *p,int candidate)
+{return hd540_patch_cache_head(p,candidate,0);}
+/* The profile-indexed raster table is shared by both AV heads; head 1 is
+ * the analog (AV MULTI) head. The caller chooses which cache to compare. */
+int hd540_patch_cache_head(hd540_patch *p,int candidate,unsigned head)
 {
- if(!p||!p->ready)return -1;
+ if(!p||!p->ready||head>1)return -1;
  patch_cached_video v;
  if(patch_read_cached_video(p->transport,&v))return -1;
- const patch_cached_head *h=&v.head[0];
+ const patch_cached_head *h=&v.head[head];
  if(h->state!=2||h->width!=1920||h->height!=1080||(h->vid!=7&&h->vid!=0x12))return 0;
  unsigned k=h->vid==0x12?0:1;
  return !memcmp(h->raster,(candidate?p->candidate:p->original)+k*10+3,sizeof(h->raster));

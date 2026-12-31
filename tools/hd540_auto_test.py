@@ -34,6 +34,21 @@ REPLY = "/dev_hdd0/tmp/crt_hd540.reply"
 TERMINAL = {0, 7, 8, 9}
 ACTIONS = {"roundtrip": 4, "720p": 6, "candidate": 2}
 HELPER = "/dev_hdd0/plugins/vsh_240p.sprx"
+MODULE = "vsh_240p"
+HELPER_LOG = "/dev_hdd0/tmp/vsh_240p.log"
+LOCAL_HELPER = ROOT / "build/hd540/plugin/vsh_240p.sprx"
+INSTALLED = ("/dev_hdd0/plugins/vsh_240p.sprx", "/dev_hdd0/game/PS240P001/USRDIR/vsh_240p.sprx")
+
+
+def use_component():
+    """Isolated component (AV MULTI) edition: own module, ABI and files."""
+    global MAGIC, READY, REQUEST, REPLY, HELPER, MODULE, HELPER_LOG, LOCAL_HELPER, INSTALLED
+    MAGIC, READY = 0x48443543, "/dev_hdd0/tmp/crt_hd540c.v1.ready"
+    REQUEST, REPLY = "/dev_hdd0/tmp/crt_hd540c.request", "/dev_hdd0/tmp/crt_hd540c.reply"
+    HELPER = "/dev_hdd0/plugins/crt_hd540c.sprx"
+    MODULE, HELPER_LOG = "crt_hd540c", "/dev_hdd0/tmp/crt_hd540c.log"
+    LOCAL_HELPER = ROOT / "build/hd540-component/plugin/vsh_240p.sprx"
+    INSTALLED = (HELPER,)
 
 
 def parse_slots(page):
@@ -174,12 +189,11 @@ class Console:
             raise RuntimeError("Helper busy or recovery failed; no new test sent")
 
     def verify_files(self):
-        helper = ROOT / "build/hd540/plugin/vsh_240p.sprx"
+        helper = LOCAL_HELPER
         if not helper.exists():
             raise RuntimeError("Build the matching experimental helper first")
         expected = hashlib.sha256(helper.read_bytes()).digest()
-        for path in ("/dev_hdd0/plugins/vsh_240p.sprx",
-                     "/dev_hdd0/game/PS240P001/USRDIR/vsh_240p.sprx"):
+        for path in INSTALLED:
             if hashlib.sha256(self.read(path)).digest() != expected:
                 raise RuntimeError("Installed helper differs from local build")
 
@@ -190,7 +204,7 @@ class Console:
 
     def ensure_helper(self):
         slots = self.slots()
-        resident = [s for s in slots.values() if s["name"] == "vsh_240p"]
+        resident = [s for s in slots.values() if s["name"] == MODULE]
         # No resident project helper means prior ready/reply files may be
         # from another ABI before a verified deployment/restart. Loading the
         # checked helper discards those files before it starts polling.
@@ -203,7 +217,7 @@ class Console:
         free = [s for s in range(2, 7) if slots[s]["name"] == "NULL" and slots[s]["path"] is None]
         if not free:
             raise RuntimeError("No empty project slot; no plugin unloaded")
-        old = self.read("/dev_hdd0/tmp/vsh_240p.log", True)
+        old = self.read(HELPER_LOG, True)
         print(f"Loading verified helper into empty VSH slot {free[0]}", flush=True)
         with urlopen(f"http://{self.host}/vshplugin.ps3mapi?load_slot={free[0]}&prx={HELPER}",
                      timeout=15) as response:
@@ -211,8 +225,8 @@ class Console:
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             time.sleep(.5)
-            if self.read(READY, True) is not None and self.read("/dev_hdd0/tmp/vsh_240p.log", True) != old:
-                if self.slots()[free[0]] == {"name": "vsh_240p", "path": HELPER}:
+            if self.read(READY, True) is not None and self.read(HELPER_LOG, True) != old:
+                if self.slots()[free[0]] == {"name": MODULE, "path": HELPER}:
                     print("Fresh helper startup and live slot verified", flush=True)
                     return
         raise RuntimeError("Helper load not verified; no timing tests sent")
@@ -220,8 +234,8 @@ class Console:
     def preflight(self):
         self.idle()
         self.verify_files()
-        resident = [s for s in self.slots().values() if s["name"] == "vsh_240p"]
-        if resident != [{"name": "vsh_240p", "path": HELPER}] or self.read(READY, True) is None:
+        resident = [s for s in self.slots().values() if s["name"] == MODULE]
+        if resident != [{"name": MODULE, "path": HELPER}] or self.read(READY, True) is None:
             raise RuntimeError("Matching resident helper not ready")
 
     def publish(self, action, cancel=False):
@@ -263,7 +277,7 @@ class Console:
 
     def logs(self, prefix):
         for remote, name in (("/dev_hdd0/tmp/ps3_240p.log", "app.log"),
-                             ("/dev_hdd0/tmp/vsh_240p.log", "helper.log"), (REPLY, "reply.bin")):
+                             (HELPER_LOG, "helper.log"), (REPLY, "reply.bin")):
             data = self.read(remote, True)
             if data is not None:
                 (self.folder / f"{prefix}-{name}").write_bytes(data)
@@ -294,7 +308,7 @@ def reboot(console):
     """One owner-authorized normal VSH restart; never reset settings/firmware."""
     console.preflight()
     host, folder = console.host, console.folder
-    old_log = console.read("/dev_hdd0/tmp/vsh_240p.log")
+    old_log = console.read(HELPER_LOG)
     console.logs("before-reboot")
     console.close()
     print("Requesting one webMAN VSH restart", flush=True)
@@ -316,9 +330,9 @@ def reboot(console):
             slots = candidate.slots()
             # A fast restart may evade TCP polling. A disappeared resident
             # helper, or a new worker-start identity, is stronger evidence.
-            current_log = candidate.read("/dev_hdd0/tmp/vsh_240p.log", True)
+            current_log = candidate.read(HELPER_LOG, True)
             fresh = bool(current_log and old_log and current_log.splitlines()[0] != old_log.splitlines()[0])
-            if not any(s["name"] == "vsh_240p" for s in slots.values()) or fresh:
+            if not any(s["name"] == MODULE for s in slots.values()) or fresh:
                 candidate.ensure_helper()
                 candidate.preflight()
                 print("Restart complete; matching live helper ready", flush=True)
@@ -331,13 +345,29 @@ def reboot(console):
     raise RuntimeError("Reboot readiness not verified; no tests sent")
 
 
-def run_test(console, capture, name, folder):
+def timing_sample(folder, name):
+    """One sparse live card read (may briefly disturb capture)."""
+    try:
+        out = subprocess.run([os.sys.executable, str(ROOT / "tools/capture_input_status.py"),
+                              "--timing-once", "--json"], capture_output=True, text=True, timeout=20)
+        text = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else ""
+        data = json.loads(text) if text.startswith("{") else {"error": out.stderr[-500:]}
+    except Exception as error:
+        data = {"error": f"{type(error).__name__}: {error}"}
+    (folder / f"{name}-timing.json").write_text(json.dumps(data, indent=2))
+    print(f"{name}: card timing {data.get('live_reported_width')}x{data.get('live_reported_height')} "
+          f"field={data.get('live_reported_field_height')} scan={data.get('scan_type')}", flush=True)
+    return data
+
+
+def run_test(console, capture, name, folder, timing=False):
     seq = console.publish(ACTIONS[name])
     print(f"{name}: sent sequence {seq}", flush=True)
     start, rows, previous, last_stamp = time.monotonic(), [], None, None
     result = {"name": name, "sequence": seq, "frames": rows, "readability": "not_assessed",
               "physical_scan_type": "not_measured", "physical_refresh_hz": None}
     deadline = start + 65
+    active_since = None
     while time.monotonic() < deadline:
         reply = console.reply()
         if reply and reply["sequence"] == seq:
@@ -345,6 +375,10 @@ def run_test(console, capture, name, folder):
             if state != previous:
                 print(f"{name}: state {state}, detail {reply['detail']}", flush=True)
                 previous = state
+            if state == 3 and active_since is None:
+                active_since = time.monotonic()
+            if timing and state == 3 and "card_timing" not in result and time.monotonic() - active_since >= 7:
+                result["card_timing"] = timing_sample(folder, name)
             elapsed = time.monotonic() - start
             path = folder / f"{name}-{len(rows):03d}-state{state}.jpg"
             stats, stamp = capture.frame(path)
@@ -381,8 +415,13 @@ def main():
     parser.add_argument("--host", default="192.168.0.169")
     parser.add_argument("--candidate", action="store_true", help="Also test candidate after both controls pass")
     parser.add_argument("--reboot", action="store_true", help="Normal webMAN VSH restart before controls")
+    parser.add_argument("--component", action="store_true",
+                        help="Isolated component helper crt_hd540c: stock roundtrip, then candidate (no HDMI AVI control)")
     args = parser.parse_args()
-    folder = ROOT / "local_only/hd540/automatic" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    if args.component:
+        use_component()
+        os.environ["CRT_CAPTURE"] = "card"
+    folder = ROOT / "local_only/hd540" / ("component" if args.component else "automatic") / datetime.now().strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True, exist_ok=False)
     report = {"time": datetime.now(timezone.utc).isoformat(), "tests": [], "status": "starting"}
     console = capture = None
@@ -398,8 +437,9 @@ def main():
         report["baseline"] = baseline
         if not baseline["picture_detected"]:
             raise RuntimeError("Baseline picture absent/flat; no tests sent")
-        for name in ["roundtrip", "720p"] + (["candidate"] if args.candidate else []):
-            result = run_test(console, capture, name, folder)
+        controls = ["roundtrip"] if args.component else ["roundtrip", "720p"]
+        for name in controls + (["candidate"] if args.candidate else []):
+            result = run_test(console, capture, name, folder, timing=args.component)
             report["tests"].append(result)
             if not result["passed"]:
                 raise RuntimeError(name + " failed; stopping sequence")

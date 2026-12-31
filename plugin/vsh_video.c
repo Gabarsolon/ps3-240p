@@ -96,14 +96,22 @@ int vsh_video_configure(unsigned resolution,unsigned aspect)
   * Last argument 1 submits without an unbounded wait for display completion. */
  return update_display(0,flags,mode,s.format,s.pitch,NULL,1);
 }
+/* Private 4.93 VSH mapper 0xc7080: low byte 5 selects HDMI. The isolated
+ * component edition accepts only non-HDMI connectors; its caller must also
+ * prove the analog AV head (head 1) is the live one before any request. */
+#ifdef CRT_HD540_COMPONENT
+#define HD_CONNECTOR_OK(f) (((f)&0xff)!=5&&((f)&0xff)!=0)
+#else
+#define HD_CONNECTOR_OK(f) (((f)&0xff)==5)
+#endif
 int vsh_video_hd720(uint32_t *flags,uint32_t *mode)
 {
  if(!map_mode||!flags||!mode)return -1;
  *flags=*mode=0;
  int rc=map_mode(flags,mode,2,2,0);
- /* Private 4.93 VSH mapper 0xc7080: low byte 5 selects HDMI.
-  * Refuse clone/analog/50Hz output instead of guessing connection flags. */
- if(rc<=0||(*flags&0xff)!=5||(*flags&0xf00)==0xf00||
+ /* Refuse clone/50Hz output and the other connector family instead of
+  * guessing connection flags. */
+ if(rc<=0||!HD_CONNECTOR_OK(*flags)||(*flags&0xf00)==0xf00||
     (*flags&0x20000)||(*mode!=8&&*mode!=11))return -1;
  /* 4.93 VSH 0xc56f4 may map a 720 source to native mode 8 when the
   * selected output requires conversion to 1080i. That is not a physical
@@ -117,7 +125,7 @@ int vsh_video_hd720(uint32_t *flags,uint32_t *mode)
 }
 int vsh_video_hd_submit(const vsh_video_state *surface,uint32_t flags,uint32_t mode)
 {
- if(!update_display||!surface||(flags&0xff)!=5||(flags&0xf00)==0xf00||!mode||
+ if(!update_display||!surface||!HD_CONNECTOR_OK(flags)||(flags&0xf00)==0xf00||!mode||
     !surface->pitch||surface->pitch<1920*4u||surface->pitch>65536||(surface->pitch&3))return -1;
 #ifdef CRT_CUSTOM_HDMI
  return hc_video_submit(update_display,flags,mode,surface->format,surface->pitch);

@@ -45,6 +45,24 @@ Research project: native 240p/288p analog output on a PS3 (CFW Evilnat 4.93 + Co
   physical replug restored it once; later replugs, a Windows USB
   disable/enable and YUY2 vs MJPEG capture did not. Run the dev19 720p
   control first. A failed control makes 540p results invalid.
+- **Owner instruction (2026-11-25): use this capture workflow from now on.**
+  **PROVEN (live, 2026-11-24/25):** the card locks SD HDMI (480p/576p,
+  240p/288p) but its firmware sets a mute bit, so OBS/FFmpeg show black.
+  Run `python tools/capture_unmute.py --watch` (volatile HID RAM write of
+  XDATA `0xF6E9` bit 0; replug restores; the firmware re-mutes on every mode
+  change). The card's scaler stays on 1080p: capture `video=USB3 Video` at
+  1920x1080 MJPEG and crop the top-left (720x480/720x576, 1440x240/1440x288).
+  A 720x480 capture shows a stale frame plus a small live inset; do not use
+  it. `--timing-once` gives the live size (e.g. 1440x240). If FFmpeg reports
+  "I/O error", OBS holds the card: ask the owner to close it. The owner also
+  allows the "FHD Camera" for monitor checks; never use other cameras.
+- **PROVEN (CRT Toolset, 2026-11-25):** HDMI 240p/288p lives in the same
+  four 240p/288p menu entries, branched on the detected port
+  (`app/source/hdmi_low.c`). It switches with a same-mode pitch reassert
+  (pitch +1024, then normal), not a 720p bounce: 720p may be unticked in
+  Display Settings (`8002b226`) and 720p 4:3 is always refused. Owner-kept
+  state lasts until reboot or a Stock entry. Experiment helper/runner:
+  `experiments/hdmi_lowline/`, `tools/hdmi_lowline_test.py`.
 - (Historical) Use the owner's OBS capture-card scene through **OBS Virtual Camera**;
   the established input is 2560x1440 at 60 fps, NV12. For picture tests record
   with FFmpeg `-an` (no audio), and keep OBS open. Separate audio diagnostics
@@ -137,6 +155,55 @@ Research project: native 240p/288p analog output on a PS3 (CFW Evilnat 4.93 + Co
   owned RAM hooks before a VSH-only restart: it need not reset LV1 state.
   Never reboot through unverified pending recovery or alter saved boot
   settings as part of an experimental display test.
+
+## Releases and issues
+
+- **Owner instruction (2026-12-31): after every release, update the GitHub
+  issues it affects.** Comment on each one with the version and link, what
+  changed, what was tested and what was not, and what to test or report. Do this
+  after the release is public, so the link works.
+- **Owner instruction (2026-12-31): update `README.md` with every release.** Set
+  the current version, package version, release link, "New in" summary, install
+  step and progress block (`tools/update_progress.py`), and regenerate the menu
+  picture if the menu changed.
+- Say plainly when something was never tried on a console.
+- Do not close an issue until the owner says so. Do not put closing keywords
+  ("fixes #7") in commits or pull requests.
+- Before an official release the owner tests the exact package on the console.
+  Publish that same file and check its SHA-256 after the upload.
+- `boot_plugins.txt` loads `/dev_hdd0/plugins/crt_ps1_auto.sprx`, not the copy in the
+  package. The app replaces that file when it opens, so a new version runs only
+  after opening the app and restarting. Mention this in release notes when the
+  plugin changed.
+
+## Applying a timing change without a black screen (XRGB switch)
+
+- The AV manager ignores a request for the mode that is already active. After
+  changing the timing tables, invalidate the cached profile of the analog head
+  (`patch_invalidate_head`), then change one surface field and change it back.
+- **PROVEN (live, 2026-12-31, AV MULTI 576i/288p, GT2 PAL):** use the pixel
+  format for this: XRGB, then XBGR, then XRGB. In VSH's own values that is
+  5, 3, 5; in the app's `videoConfigure` formats it is XRGB, XBGR, XRGB. Each
+  switch took 0.3 to 0.4 s. **CLAIMED (owner, on the CRT):** no black screen,
+  "works perfectly".
+- Do not use the VSH refresh flag `0x10000000` for normal switches. It applies
+  the timing but restarts the output, so the screen goes black for a moment.
+  Fallback order: pixel format, pitch +1024, refresh flag last.
+- Always return to format 5 and the original pitch, and confirm both by
+  readback. A leftover XBGR surface swaps red and blue.
+- Invalidate only the head that shows the SD timing. On this console the HDMI
+  head can stay marked active with an old mode, so `patch_active_head` can
+  return -1; see `find_head` in `experiments/ps1_switch/auto.c` and
+  `patch_analog_head` in `app/source/lv1_patch.c`. **PROVEN (log, 2026-12-31):**
+  the app reset the HDMI head in that case. **CLAIMED (owner):** the TV stayed in
+  480i until the XMB returned, although the software cache showed 240p.
+- **PROVEN (live, 2026-12-31):** when the XMB or an emulator requests the same
+  profile on a valid head, only the software cache changes. The XMB stayed in 240p
+  after a game although the cache showed 480i. Invalidate the head right after
+  changing the tables, also when somebody else will make the request. Never
+  accept a cached raster as proof without that.
+- Code: `reprogram` and `surface_back` in `experiments/ps1_switch/auto.c`. Results and open
+  questions: `docs/PS1_MODE_SWITCH.md`.
 
 ## PS1 audio diagnostics
 

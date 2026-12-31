@@ -6,7 +6,11 @@
 #define DPROBE_MAGIC UINT32_C(0x58474131)
 #define DPROBE_ROOT "/dev_hdd0/tmp/crt_xga_probe"
 #define DPROBE_READY DPROBE_ROOT ".v1.ready"
+#ifdef CRT_XGA_70HZ
+#define DPROBE_PROFILES 10u /* opt-in: 1024x768 at ~69.4 Hz */
+#else
 #define DPROBE_PROFILES 9u
+#endif
 #define DPROBE_MODULE "crt_xga_probe"
 #define DPROBE_START "xga_probe_v1_start"
 #else

@@ -54,7 +54,7 @@ int patch_map_targets(patch_context *c,const uint32_t *va,uint64_t *pa,unsigned 
 }
 static int patch_words(const patch_context *c){return c->words>PATCH_WORDS?c->words:PATCH_WORDS;}
 static int known(const patch_context *c,int i,uint64_t v)
-{return v==c->stock[i]||v==c->candidate[i]||(c->has_alt[i]&&v==c->alt[i]);}
+{return v==c->stock[i]||v==c->candidate[i]||(c->has_alt[i]&&(v==c->alt[0][i]||v==c->alt[1][i]));}
 int patch_set_hclock(patch_context *c,uint64_t w0,uint64_t w1)
 {
  /* Only the horizontal words may change; stay near the proven 15 kHz line:
@@ -69,7 +69,7 @@ int patch_set_hclock(patch_context *c,uint64_t w0,uint64_t w1)
 int patch_set_meta1(patch_context *c,uint64_t w)
 {
  uint32_t mult=(uint32_t)(w>>32),ticks=(uint32_t)w;
- if(mult<3||mult>6||ticks<0x800u||ticks>0x10e0u)return -1;
+ if(mult<3||mult>6||ticks<0x800u||ticks>0x10e1u)return -1; /* 0x10e1 = 720*6+1, see g_arcade_preset */
  c->meta1_override=1;c->meta1_word=w;return 0;
 }
 /* Stock bytes of the only aux targets accepted (private 4.93 sysmgr_ss,
@@ -108,21 +108,43 @@ static const struct {uint32_t va;uint64_t value;} g_snes_preset[]={
  {0x00225220u,UINT64_C(0x4bfffe4c314a0120)},
  {0x00225238u,UINT64_C(0x800b000430000120)}};
 #define SNES_PRESET_WORDS ((int)(sizeof(g_snes_preset)/sizeof(g_snes_preset[0])))
-static int preset_value(uint32_t va,uint64_t *v)
+/* Arcade 384 width, EXPERIMENTAL (not yet run on a console). Same sites and
+ * order as the SNES preset. 6 ticks/pixel: 480 of the 720 framebuffer pixels
+ * fill the 2880-tick window, so the scanout starts 120 px (480 = 0x1e0 bytes)
+ * right. 4321 active ticks: one more than 720*6, because the placement
+ * routine leaves the scaler off when the two are equal. */
+#define ARCADE_META1 UINT64_C(0x00000006000010e1)
+static const uint64_t g_arcade_preset[SNES_PRESET_WORDS]={
+ UINT64_C(0x3b800b3f69490001),
+ UINT64_C(0x801d0004300001e0),
+ UINT64_C(0x801d0004300001e0),
+ UINT64_C(0x817d0004316b01e0),
+ UINT64_C(0x314a01e0e9029020),
+ UINT64_C(0x80090014300001e0),
+ UINT64_C(0x4bfffe4c314a01e0),
+ UINT64_C(0x800b0004300001e0)};
+static const uint64_t g_preset_meta1[PATCH_PRESETS]={SNES_META1,ARCADE_META1};
+static uint64_t preset_word(int preset,int i){return preset?g_arcade_preset[i]:g_snes_preset[i].value;}
+static int preset_values(uint32_t va,uint64_t v[PATCH_PRESETS])
 {
- for(int i=0;i<SNES_PRESET_WORDS;i++)if(g_snes_preset[i].va==va){*v=g_snes_preset[i].value;return 1;}
+ for(int i=0;i<SNES_PRESET_WORDS;i++)if(g_snes_preset[i].va==va){
+  for(int p=0;p<PATCH_PRESETS;p++)v[p]=preset_word(p,i);
+  return 1;
+ }
  return 0;
 }
 int patch_set_aux(patch_context *c,uint32_t va,uint64_t value);
-int patch_set_snes_width(patch_context *c,int pal)
+static int set_width(patch_context *c,int preset,int pal)
 {
  c->meta1_pal=c->aux_family=pal?1:0;
- if(patch_set_meta1(c,SNES_META1))return -1;
- for(int i=0;i<SNES_PRESET_WORDS;i++)if(patch_set_aux(c,g_snes_preset[i].va,g_snes_preset[i].value)){
+ if(patch_set_meta1(c,g_preset_meta1[preset]))return -1;
+ for(int i=0;i<SNES_PRESET_WORDS;i++)if(patch_set_aux(c,g_snes_preset[i].va,preset_word(preset,i))){
   c->meta1_override=0;c->aux_count=0;return -1;
  }
  return 0;
 }
+int patch_set_snes_width(patch_context *c,int pal){return set_width(c,0,pal);}
+int patch_set_arcade_width(patch_context *c,int pal){return set_width(c,1,pal);}
 int patch_set_aux(patch_context *c,uint32_t va,uint64_t value)
 {
  if(c->aux_count>=PATCH_AUX_MAX)return -1;
@@ -233,8 +255,10 @@ int patch_resolve(patch_context *c)
  }
  /* A kept SNES-width preset leaves metadata word 1 at the preset value:
   * accept it as a known state so another test can rewrite it. */
- for(int p=0;p<4;p++){c->alt[p*10+1]=SNES_META1;c->has_alt[p*10+1]=1;}
- c->alt[PAL_SPECIAL_META_INDEX+1]=SNES_META1;c->has_alt[PAL_SPECIAL_META_INDEX+1]=1;
+ for(int k=0;k<PATCH_PRESETS;k++){
+  for(int p=0;p<4;p++){c->alt[k][p*10+1]=g_preset_meta1[k];c->has_alt[p*10+1]=1;}
+  c->alt[k][PAL_SPECIAL_META_INDEX+1]=g_preset_meta1[k];c->has_alt[PAL_SPECIAL_META_INDEX+1]=1;
+ }
  /* Aux targets: requested ones, then every preset site not requested with
   * stock as the target, so a test always restores a kept preset. A requested
   * site with unknown bytes refuses; an implicit one is dropped (presets
@@ -248,7 +272,7 @@ int patch_resolve(patch_context *c)
  }
  c->presets_ready=1;
  for(int a=0;a<n;a++){
-  int phys=0,listed=0;uint64_t stock=0,alt=0;
+  int phys=0,listed=0;uint64_t stock=0,alt[PATCH_PRESETS]={0};
   for(int k=0;k<PATCH_AUX_MAX;k++)if(g_aux_whitelist[k].va==vas[a]){stock=g_aux_whitelist[k].stock;phys=g_aux_whitelist[k].phys;listed=1;}
   if(!listed)return fail(c,"Experiment target not whitelisted");
   uint64_t address=vas[a];
@@ -256,16 +280,17 @@ int patch_resolve(patch_context *c)
    if(requested[a])return fail(c,"Clock table page unavailable");
    c->presets_ready=0;continue;
   }
-  int has_alt=preset_value(vas[a],&alt);
+  int has_alt=preset_values(vas[a],alt);
   uint64_t live=c->read(c->user,address);
-  if(live!=stock&&!(has_alt&&live==alt)&&!(requested[a]&&live==want[a])){
+  if(live!=stock&&!(has_alt&&(live==alt[0]||live==alt[1]))&&!(requested[a]&&live==want[a])){
    if(requested[a])return fail(c,"Experiment target bytes differ from verified 4.93 data; reboot first");
    if(c->log)c->log("Preset site %08x unknown bytes %016llx; 15 kHz presets unavailable",vas[a],(unsigned long long)live);
    c->presets_ready=0;continue;
   }
   c->address[index]=address;c->stock[index]=stock;
   c->candidate[index]=requested[a]?want[a]:stock;
-  c->alt[index]=alt;c->has_alt[index]=(unsigned char)has_alt;
+  for(int k=0;k<PATCH_PRESETS;k++)c->alt[k][index]=alt[k];
+  c->has_alt[index]=(unsigned char)has_alt;
   c->family[index]=requested[a]&&c->aux_family?1u:0u;
   index++;
  }
@@ -453,9 +478,35 @@ int patch_active_head(patch_context *c)
  if(h1&&!h0)return 1;
  return -1;
 }
+static int sd_raster(const patch_context *c,const patch_cached_head *h)
+{
+ if(h->state!=2)return 0;
+ for(int p=0;p<4;p++)
+  if(!memcmp(h->raster,c->stock+p*10+3,7*sizeof(uint64_t))||!memcmp(h->raster,c->candidate+p*10+3,7*sizeof(uint64_t)))return 1;
+ return !memcmp(h->raster,c->stock+PAL_SPECIAL_RASTER_INDEX,7*sizeof(uint64_t))||
+        !memcmp(h->raster,c->candidate+PAL_SPECIAL_RASTER_INDEX,7*sizeof(uint64_t));
+}
+/* HDMI can stay marked active on head 0 next to AV MULTI on head 1 (owner
+ * console, 2026-12-31: 480p and 480i). Clearing the HDMI head then leaves the
+ * TV in 480i although the software cache shows 240p. Take the head with an SD
+ * timing; every analog log so far shows head 1, so that is the default. */
+int patch_analog_head(patch_context *c)
+{
+ int h=patch_active_head(c);patch_cached_video cv;
+ if(h>=0)return h;
+ if(!c||!c->ready||!c->video_ready||patch_read_cached_video(c,&cv))return 1;
+ return sd_raster(c,&cv.head[0])&&!sd_raster(c,&cv.head[1])?0:1;
+}
+int patch_head_reprogrammed(patch_context *c)
+{
+ if(!c||!c->ready||!c->video_ready)return 0;
+ uint64_t v=read64(c,c->video_address[26]);
+ return (uint32_t)(c->cleared_head?v:v>>32)!=0;
+}
 int patch_invalidate_head(patch_context *c,int head)
 {
  if(!c||head<0||head>1)return -1;
+ c->cleared_head=head;
  if(!c->ready||!c->video_ready)return fail(c,"AV context not resolved; cannot invalidate head cache");
  /* video_address[26] maps video_context+0x228: a 64-bit word whose high half
   * is head 0's cached profile-index flag and whose low half is head 1's. The

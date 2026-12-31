@@ -41,9 +41,6 @@ static int leave_sd(switch_flow *f,unsigned id)
 }
 static unsigned hd_bounce(switch_flow *f)
 {return f->available(f->user,2)>0?2u:f->available(f->user,1)>0?1u:0u;}
-/* Programmed analog head; target-derived default only when ambiguous. */
-static int active_head(switch_flow *f,unsigned sd)
-{int h=patch_active_head(f->patch);return h<0?(sd==5?1:0):h;}
 /* Any candidate raster live on either head (software AV cache). */
 static int candidate_live(switch_flow *f)
 {
@@ -60,7 +57,7 @@ static int candidate_live(switch_flow *f)
 static int reprogram(switch_flow *f,unsigned id)
 {
  if(!f->reassert)return -1;
- int head=active_head(f,id);
+ int head=patch_analog_head(f->patch);
  (void)patch_invalidate_head(f->patch,head);
  int rc=f->reassert(f->user,id);
  if(f->patch->log)f->patch->log("Reprogram by format reassert id=%u head=%d rc=%d",id,head,rc);

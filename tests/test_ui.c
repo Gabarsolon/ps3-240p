@@ -14,7 +14,7 @@ static void save_ppm(const char *path,const uint32_t *p,int w,int h)
 }
 int main(int argc,char **argv)
 {
- const char *items[]={"Test 240p 60Hz (15-second recovery)","Enable 240p 60Hz + background enforcer","Test PAL 288p 50Hz (15-second recovery)","Enable 288p 50Hz + background enforcer","Stock 480i 60Hz + save boot default","Stock 576i 50Hz + save boot default","Output / diagnostics","Geometry pattern (measure crop)","Gamma / shadow correction","Recheck timing memory","Exit to XMB"};
+ const char *items[]={"Enable 240p 60Hz + background enforcer","Enable 288p 50Hz + background enforcer","Stock 480i 60Hz + save boot default","Stock 576i 50Hz + save boot default","Output / diagnostics","Geometry pattern (measure crop)","Gamma / shadow correction","Recheck timing memory","Exit to XMB"};
  const int item_count=(int)(sizeof(items)/sizeof(items[0]));
  int sizes[][2]={{720,240},{720,288},{720,480},{720,576},{1280,720},{1920,1080}};
  for(int n=0;n<6;n++)for(int wide=0;wide<2;wide++){

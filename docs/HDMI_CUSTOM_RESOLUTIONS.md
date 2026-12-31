@@ -146,6 +146,7 @@ Evidence: ignored `app-20261115-180343/` and `app-20261115-181023/`.
 
 **PROVEN (implementation):** 540p accepts XMB at 1080i (recommended for HD
 CRTs, which usually lack 1080p) or 1080p; other custom modes still need
-1080p. The refusal message says so. All custom labels now read 16:9 (the 16:9 source
-fills each raster; other aspect ratios are future work).
+1080p. The refusal message says so. All custom labels now read 16:9. The 16:9 source
+keeps its shape: 1280x768, 1280x1024 and 1920x1200 show black bars above and
+below it. See [4:3, 5:4 and scaling](HD540_43_AND_SCALING.md).
 **UNKNOWN:** HD CRT behavior, games that keep their own pitch, and component.

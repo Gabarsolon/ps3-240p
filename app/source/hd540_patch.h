@@ -13,6 +13,7 @@ int hd540_patch_resolve(hd540_patch *,patch_context *);
 int hd540_patch_apply(hd540_patch *);
 int hd540_patch_restore(hd540_patch *);
 int hd540_patch_cache(hd540_patch *,int candidate);
+int hd540_patch_cache_head(hd540_patch *,int candidate,unsigned head);
 /* Hash numeric metadata/raster fields in service byte order, not host order. */
 uint64_t hd540_record_hash(const uint64_t [10]);
 int hd540_record_valid(unsigned,const uint64_t [10]);

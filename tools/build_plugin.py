@@ -53,6 +53,8 @@ def main():
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--experimental-hd540", action="store_true",
                         help="Build experimental helper under build/hd540; preserve the release helper")
+    variants.add_argument("--hd540-component", action="store_true",
+                          help="Build isolated component (AV MULTI) 540p helper crt_hd540c under build/hd540-component")
     variants.add_argument("--pid-compatibility", action="store_true",
                           help="Build the SD PID compatibility helper under build/pid-compat")
     variants.add_argument("--audio-diagnostic", action="store_true",
@@ -60,14 +62,23 @@ def main():
     variants.add_argument("--display-probe", action="store_true",
                           help="Build standalone timed native PC-mode probe under build/display-probe")
     variants.add_argument("--xga-probe", action="store_true", help="Build isolated CFW-only fixed-clock XGA/scaler probe")
+    variants.add_argument("--xga70-probe", action="store_true", help="XGA probe plus untested profile 10, 1024x768 at ~69.4 Hz (docs/VGA_70HZ.md)")
     variants.add_argument("--hdmi-custom", action="store_true", help="Build session HDMI confirmation/enforcement helper")
     parser.add_argument("--diag-hd-wrapper", action="store_true", help="With --hdmi-custom: use the dev19 540p cache wrapper; XGA cache profiles refused")
     variants.add_argument("--hdmi-lowline", action="store_true",
                           help="Build isolated stock SD HDMI controls under build/hdmi-lowline")
+    variants.add_argument("--scart-probe", action="store_true",
+                          help="Build isolated SCART RGB DVD colour-space probe under build/scart-probe")
     parser.add_argument("--name", default="vsh_240p")
     parser.add_argument("--keep-elf", action="store_true",
                         help="Keep the intermediate ELF (default: keep it, it is the packer input)")
     args = parser.parse_args()
+    args.xga_probe |= args.xga70_probe
+    component = args.hd540_component
+    if component:
+        args.experimental_hd540 = True
+        if args.name == "vsh_240p":
+            args.name = "crt_hd540c"
     if args.hdmi_lowline:
         directory = ROOT / "build/hdmi-lowline/plugin"
         directory.mkdir(parents=True, exist_ok=True)
@@ -75,6 +86,13 @@ def main():
         SOURCE = ROOT / "experiments/hdmi_lowline/plugin.c"
         if args.name == "vsh_240p":
             args.name = "crt_lowline"
+    if args.scart_probe:
+        directory = ROOT / "build/scart-probe/plugin"
+        directory.mkdir(parents=True, exist_ok=True)
+        ELF, PRX, SPRX = (directory / ("vsh_240p" + suffix) for suffix in (".elf", ".prx", ".sprx"))
+        SOURCE = ROOT / "experiments/scart_rgb/plugin.c"
+        if args.name == "vsh_240p":
+            args.name = "crt_scart_probe"
     if args.experimental_hd540:
         from build_hd540_cache import build
         build()
@@ -94,7 +112,7 @@ def main():
         if args.name == "vsh_240p":
             args.name = "crt_hdmi_custom"
     if args.experimental_hd540 or args.pid_compatibility or args.display_probe or args.xga_probe or args.audio_diagnostic:
-        directory = ROOT / "build" / ("hd540" if args.experimental_hd540 else "audio-diagnostic" if args.audio_diagnostic else "xga-probe" if args.xga_probe else "display-probe" if args.display_probe else "pid-compat") / "plugin"
+        directory = ROOT / "build" / ("hd540-component" if component else "hd540" if args.experimental_hd540 else "audio-diagnostic" if args.audio_diagnostic else "xga70-probe" if args.xga70_probe else "xga-probe" if args.xga_probe else "display-probe" if args.display_probe else "pid-compat") / "plugin"
         directory.mkdir(parents=True, exist_ok=True)
         ELF, PRX, SPRX = (directory / ("vsh_240p" + suffix) for suffix in (".elf", ".prx", ".sprx"))
     if args.display_probe or args.xga_probe:
@@ -130,7 +148,7 @@ def main():
             compile_cmd.remove(old)
         compile_cmd += [ROOT / "experiments/display_probe/native.c", ROOT / "experiments/display_probe/service.c"]
     if args.xga_probe:
-        compile_cmd[1:1] = ["-DCRT_XGA_PROBE=1"]
+        compile_cmd[1:1] = ["-DCRT_XGA_PROBE=1"] + (["-DCRT_XGA_70HZ=1"] if args.xga70_probe else [])
         compile_cmd += [ROOT / "experiments/display_probe/xga_patch.c", ROOT / "experiments/display_probe/xga_source.c", ROOT / "app/source/sysmgr.c", ROOT / "app/source/lv1_patch.c", ROOT / "app/source/hd540_cache.c"]
     if args.hdmi_custom:
         compile_cmd[1:1] = ["-DCRT_CUSTOM_HDMI=1", "-DCRT_XGA_PROBE=1"] + (["-DCRT_DIAG_HD_WRAPPER=1"] if args.diag_hd_wrapper else [])
@@ -144,12 +162,19 @@ def main():
         for old in (PLUGIN / "vsh_gamma.c", PLUGIN / "gamma_service.c"):
             compile_cmd.remove(old)
         compile_cmd += [ROOT / "experiments/hdmi_lowline/native.c",
-                        ROOT / "experiments/hdmi_lowline/service.c", ROOT / "app/source/lv1_patch.c"]
+                        ROOT / "experiments/hdmi_lowline/service.c",
+                        ROOT / "app/source/hdmi_low_tables.c", ROOT / "app/source/lv1_patch.c",
+                        ROOT / "app/source/hd540_scale.c", ROOT / "app/source/hd540_cache.c"]
+    if args.scart_probe:
+        for old in (PLUGIN / "vsh_video.c", PLUGIN / "vsh_gamma.c", PLUGIN / "gamma_service.c"):
+            compile_cmd.remove(old)
+        # sysmgr.c stays (LV1 discovery); add the LV1 AV-context resolver.
+        compile_cmd += [ROOT / "app/source/lv1_patch.c"]
     if args.audio_diagnostic:
         compile_cmd[1:1] = ["-DCRT_PS1_AUDIO_DIAGNOSTIC=1"]
         compile_cmd += [PLUGIN / "ps1_audio_log.c", PLUGIN / "vsh_ps1_audio_log.c"]
     if args.experimental_hd540:
-        compile_cmd[1:1] = ["-DCRT_ENABLE_HD540=1"]
+        compile_cmd[1:1] = ["-DCRT_ENABLE_HD540=1"] + (["-DCRT_HD540_COMPONENT=1"] if component else [])
         compile_cmd += [PLUGIN / "vsh_hd540.c", PLUGIN / "hd540_service.c",
                         ROOT / "app/source/hd540_patch.c", ROOT / "app/source/hd540_hdmi.c", ROOT / "app/source/hd540_scale.c", ROOT / "app/source/hd540_cache.c",
                         ROOT / "app/source/lv1_patch.c"]

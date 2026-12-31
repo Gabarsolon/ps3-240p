@@ -30,6 +30,7 @@ def main():
         ("hd540-cache", ["tests/test_hd540_cache.c", "app/source/lv1_patch.c", "app/source/switch_flow.c", "app/source/hd540_patch.c", "app/source/hd540_cache.c"]),
         ("hd540-service", ["tests/test_hd540_service.c", "plugin/hd540_service.c"]),
         ("vsh-hd540", ["tests/test_vsh_hd540.c", "plugin/vsh_hd540.c", "app/source/lv1_patch.c", "app/source/hd540_patch.c", "app/source/hd540_hdmi.c", "app/source/hd540_scale.c", "app/source/hd540_cache.c", "app/source/switch_flow.c"]),
+        ("hd540-component", ["tests/test_hd540_component.c", "plugin/hd540_service.c", "plugin/vsh_hd540.c"] + ["app/source/%s.c" % n for n in ("lv1_patch", "switch_flow", "hd540_patch", "hd540_hdmi", "hd540_scale", "hd540_cache")]),
         ("raster", ["tests/test_raster.c", "tests/raster_sim.c"]),
         ("sd", ["tests/test_sd.c", "app/source/sd_default.c"]),
         ("gamma", ["tests/test_gamma.c", "app/source/gamma.c", "app/source/ui_layout.c"]),
@@ -38,21 +39,30 @@ def main():
         ("boot-plugins", ["tests/test_boot_plugins.c", "app/source/boot_plugins.c"]),
         ("plugin-lifecycle", ["tests/test_plugin_lifecycle.c", "app/source/plugin_lifecycle.c"]),
         ("ps1-audio-log", ["tests/test_ps1_audio_log.c", "plugin/ps1_audio_log.c"]),
+        ("ps1-switch", ["tests/test_ps1_switch.c", "experiments/ps1_switch/watch.c"]),
+        ("ps1-control", ["tests/test_ps1_control.c", "experiments/ps1_switch/control.c"]),
+        ("ps1-auto", ["tests/test_ps1_auto.c", "experiments/ps1_switch/control.c"] + ["app/source/%s.c" % n for n in ("lv1_patch", "switch_flow", "hd540_patch", "hd540_hdmi", "hd540_scale", "hd540_cache")]),
         ("vsh-video", ["tests/test_vsh_video.c", "plugin/vsh_video.c"]),
         ("vsh-gamma", ["tests/test_vsh_gamma.c", "plugin/vsh_gamma.c"]),
         ("ui", ["tests/test_ui.c", "app/source/ui_layout.c"]),
-        ("startup", ["tests/test_startup.c", "app/source/lv1_patch.c", "app/source/switch_flow.c", "app/source/ui_layout.c", "app/source/sd_default.c", "app/source/plugin_lifecycle.c", "app/source/gamma.c", "app/source/gamma_ipc.c", "app/source/boot_plugins.c"]),
+        ("startup", ["tests/test_startup.c", "app/source/lv1_patch.c", "app/source/switch_flow.c", "app/source/ui_layout.c", "app/source/sd_default.c", "app/source/plugin_lifecycle.c", "app/source/gamma.c", "app/source/gamma_ipc.c", "app/source/boot_plugins.c", "app/source/hdmi_low.c", "app/source/hdmi_low_tables.c", "app/source/hd540_scale.c", "app/source/hd540_cache.c"]),
     ]:
         if "app/source/lv1_patch.c" in sources or name == "vsh-gamma":
             sources = sources + ["app/source/sysmgr.c"]
         exe = out / (name + (".exe" if os.name == "nt" else ""))
         test_flags = flags + (["-DTIMING_OFFLINE_TEST=1"] if name in ("sysmgr", "patch", "hd540-patch", "hd540-hdmi", "hd540-scale", "hd540-cache", "vsh-hd540") else [])
+        if name == "hd540-component":
+            test_flags += ["-DTIMING_OFFLINE_TEST=1", "-DVSH_HD540_HOST_TEST=1", "-DCRT_HD540_COMPONENT=1"]
         if name == "vsh-hd540":
             test_flags += ["-DVSH_HD540_HOST_TEST=1"]
         if name == "vsh-video":
             test_flags += ["-DVSH_VIDEO_HOST_TEST=1"]
         if name == "vsh-gamma":
             test_flags += ["-DVSH_GAMMA_HOST_TEST=1"]
+        if name == "ps1-auto":
+            test_flags += ["-DPS1_AUTO_HOST_TEST=1", "-DTIMING_OFFLINE_TEST=1"]
+        if name == "ps1-switch":
+            test_flags += ["-DPS1_SWITCH_HOST_TEST=1"]
         if name == "ps1-audio-log":
             test_flags += ["-DPS1_AUDIO_LOG_HOST_TEST=1"]
         subprocess.run(test_flags + sources + ([] if os.name == "nt" else ["-lm"]) + ["-o", str(exe)], cwd=ROOT, check=True)

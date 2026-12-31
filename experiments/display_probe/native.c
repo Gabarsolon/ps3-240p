@@ -63,12 +63,14 @@ static vsh_video_state saved,source,last;
 static uint32_t manager,objects[2],masks[2],debug_saved;
 static unsigned dirty[2],debug_dirty;static int observed;
 static unsigned profile=1;
+/* Profiles 9 and 10 share the 1024x768 source path; only the timing differs. */
+static int native_xga(void){return profile==9||profile==10;}
 static uint32_t profile_mask(void){return profile>=4?0x40000000u:0x80000000u>>profile;}
 static unsigned monitor(void){return profile>=4?11:10+profile;}
 static unsigned conversion(void){return profile>=4?1:profile;}
-static unsigned source_mode(void){return profile==9?11:profile>=7?4:profile==3?12:11;}
-static unsigned source_resolution(void){return profile==9?2:profile>=7?4:profile==3?1:2;}
-static unsigned source_width(void){return profile==9?1024:profile>=7?720:profile==3?1920:1280;}
+static unsigned source_mode(void){return native_xga()?11:profile>=7?4:profile==3?12:11;}
+static unsigned source_resolution(void){return native_xga()?2:profile>=7?4:profile==3?1:2;}
+static unsigned source_width(void){return native_xga()?1024:profile>=7?720:profile==3?1920:1280;}
 static int (*device_info)(unsigned,unsigned,void *);
 static int (*update_display)(unsigned,uint32_t,uint32_t,uint32_t,uint32_t,void *,int);
 static int (*map_display)(uint32_t *,uint32_t *,int,int,unsigned);
@@ -208,9 +210,9 @@ static int prepare(void *u,unsigned selected)
   memset(&xga_transport,0,sizeof(xga_transport));xga_transport.read=xga_read;xga_transport.write=xga_write;
   if(patch_resolve(&xga_transport)||xga_patch_resolve(&xga,&xga_transport,profile-4))return fail(xga.ready?"xga_source_mismatch":"xga_snapshot_unavailable");
   if(profile>=5&&hd540_cache_resolve(&xga_cache,&xga_transport))return fail("xga_cache_identity_mismatch");
-  if(profile==9)xga_cache.normalize_source=1;
+  if(native_xga())xga_cache.normalize_source=1;
   if(profile>=7){
-   int rc=profile==9?xga_source_resolve_native(&xga_source_patch,source_read,source_write,0):xga_source_resolve(&xga_source_patch,source_read,source_write,0);
+   int rc=native_xga()?xga_source_resolve_native(&xga_source_patch,source_read,source_write,0):xga_source_resolve(&xga_source_patch,source_read,source_write,0);
    if(rc)return fail("xga_vsh_source_identity_mismatch");
   }
  }
@@ -236,14 +238,14 @@ static int submit_flags(const vsh_video_state *s,uint32_t flags,unsigned mode)
  note("submit_rc",(unsigned)rc);return rc;
 }
 static int submit(const vsh_video_state *s,unsigned mode){return submit_flags(s,s->flags,mode);}
-static int stock(void *u){(void)u;return profile==3||profile==9?0:submit(&saved,source_mode());}
+static int stock(void *u){(void)u;return profile==3||native_xga()?0:submit(&saved,source_mode());}
 static int at_stock(void *u)
 {
 #ifdef CRT_CUSTOM_HDMI
  int video_ready=hc_video_ready();if(video_ready!=1)return video_ready;
 #endif
  (void)u;vsh_video_state s;if(query(&s))return -1;
- if(profile==9){
+ if(native_xga()){
   int match=!s.state&&s.mode==saved.mode&&s.format==saved.format&&s.pitch==saved.pitch&&
    !((s.flags^saved.flags)&~0x10000000u)&&!memcmp(s.raw+8,saved.raw+8,8);
   if(match)source=s;return match;
@@ -270,13 +272,13 @@ static int candidate(void *u)
  uint32_t flags=0,mode=0;int rc=map_display(&flags,&mode,profile>=7?2:(int)source_resolution(),2,0);
  note("pc_mapper_rc",(unsigned)rc);note("pc_mapper_flags",flags);note("pc_mapper_mode",mode);
  if(rc<=0||(flags&0xff)!=0x10||mode!=(profile>=7?11:source_mode())||(flags&0x003fc000u)!=0x40000)return fail("unexpected_native_pc_mapping");
- if(profile>=7){mode=source_mode();note(profile==9?"xga_native_source_experiment":"xga_480_source_experiment",mode);}
+ if(profile>=7){mode=source_mode();note(native_xga()?"xga_native_source_experiment":"xga_480_source_experiment",mode);}
  /* Preserve the current RGB/color-depth selection, as normal VSH does. */
  flags=(flags&~0x0fc00000u)|(source.flags&0x0fc00000u);
 #ifdef CRT_XGA_PROBE
  if(profile>=7){
   if(xga_source_apply(&xga_source_patch))return fail("xga_vsh_source_apply_failed");
-  note("xga_vsh_source_patched",profile==9?0x430944:0x430864);
+  note("xga_vsh_source_patched",native_xga()?0x430944:0x430864);
  }
  if(profile>=5&&hd540_cache_apply(&xga_cache))return fail("xga_cache_attachment_failed");
  if(profile>=4&&xga_patch_apply(&xga))return fail("xga_apply_failed");
@@ -285,7 +287,7 @@ static int candidate(void *u)
  /* An active app keeps its own GCM allocation: VSH does not allocate the
   * XMB's patched 1024-wide buffer. Supply the checked XGA source pitch
   * explicitly so the existing exact packet normalizer can recognize it. */
- if(profile==9&&hc_video_app_alive())source.pitch=1024u*4u;
+ if(native_xga()&&hc_video_app_alive())source.pitch=1024u*4u;
 #endif
  return submit_flags(&source,flags,mode);
 }
@@ -318,7 +320,7 @@ static int at_target(void *u,unsigned kind)
    };
    for(unsigned i=0;i<HD540_CACHE_SAMPLES;i++)note(names[i],trace[i]);
    if(xga_patch_cache(&xga,1)!=1)return 0;
-   if(profile==9){
+   if(native_xga()){
     if(!trace[0]||trace[6]||(trace[2]&0x300)!=0x100||
        (trace[4]&0xffff)||(trace[5]&0xffff)!=1023||
        (trace[8]&0xffff)||(trace[9]&0xffff)!=767||

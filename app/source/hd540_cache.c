@@ -28,6 +28,20 @@ int hd540_cache_identity(const uint64_t words[2])
 }
 static uint64_t rd(hd540_cache *h,unsigned i)
 {return h->transport->read(h->transport->user,h->address[i]);}
+/* The wrapper samples display head 0 (HDMI). Component output is head 1, whose
+ * copies of the same registers are 0x2000 higher; only the displacements of
+ * the seven telemetry loads (lwz r12,d(r9) and lwz r12,d(r10)) differ. */
+static uint64_t payload(unsigned i)
+{
+ uint64_t word=hd540_cache_words[i];
+#ifdef CRT_HD540_COMPONENT
+ for(int shift=0;shift<=32;shift+=32){
+  uint32_t top=(uint32_t)(word>>shift)>>16;
+  if(top==0x8189u||top==0x818au)word+=UINT64_C(0x2000)<<shift;
+ }
+#endif
+ return word;
+}
 static void wr(hd540_cache *h,unsigned i,uint64_t value)
 {h->transport->write(h->transport->user,h->address[i],value);}
 static int current(hd540_cache *h)
@@ -63,7 +77,7 @@ int hd540_cache_snapshot(hd540_cache *h,uint32_t out[HD540_CACHE_SAMPLES])
  if(rd(h,HD540_CACHE_TRACE+HD540_CACHE_TRACE_WORDS)!=(h->normalize_source?UINT64_C(0x5847413900001000):0))
   return fail(h,"Native source control ownership changed");
 #endif
- for(unsigned i=0;i<HD540_CACHE_QWORDS;i++)if(rd(h,6+i)!=hd540_cache_words[i])return -1;
+ for(unsigned i=0;i<HD540_CACHE_QWORDS;i++)if(rd(h,6+i)!=payload(i))return -1;
  uint64_t a[HD540_CACHE_TRACE_WORDS],b[HD540_CACHE_TRACE_WORDS];
  for(unsigned i=0;i<HD540_CACHE_TRACE_WORDS;i++)a[i]=rd(h,HD540_CACHE_TRACE+i);
  for(unsigned i=0;i<HD540_CACHE_TRACE_WORDS;i++)b[i]=rd(h,HD540_CACHE_TRACE+i);
@@ -77,7 +91,7 @@ static int clear_arena(hd540_cache *h)
  int bad=0;
  for(unsigned i=6;i<HD540_CACHE_TRACE;i++){
   uint64_t value=rd(h,i);
-  if(value!=h->original[i]&&value!=hd540_cache_words[i-6]){bad=1;continue;}
+  if(value!=h->original[i]&&value!=payload(i-6)){bad=1;continue;}
   if(value!=h->original[i]){wr(h,i,h->original[i]);if(rd(h,i)!=h->original[i])bad=1;}
  }
  /* Only our checked RW arena is used for telemetry. Hook is detached first
@@ -93,7 +107,7 @@ int hd540_cache_restore(hd540_cache *h)
  if(!h||!h->ready||current(h))return -1;
  uint64_t entry=rd(h,0);
  if(entry==WRAPPER_VA){
-  for(unsigned i=0;i<HD540_CACHE_QWORDS;i++)if(rd(h,6+i)!=hd540_cache_words[i])
+  for(unsigned i=0;i<HD540_CACHE_QWORDS;i++)if(rd(h,6+i)!=payload(i))
    return fail(h,"Native wrapper body changed; recovery retained");
   h->attached=1;return 0;
  }
@@ -119,8 +133,8 @@ int hd540_cache_apply(hd540_cache *h)
   return fail(h,"Native wrapper arena changed after inspection; no write");
  h->dirty=1;
  for(unsigned i=0;i<HD540_CACHE_QWORDS;i++){
-  wr(h,6+i,hd540_cache_words[i]);
-  if(rd(h,6+i)!=hd540_cache_words[i]){(void)hd540_cache_restore(h);return fail(h,"Native wrapper staging failed");}
+  wr(h,6+i,payload(i));
+  if(rd(h,6+i)!=payload(i)){(void)hd540_cache_restore(h);return fail(h,"Native wrapper staging failed");}
  }
 #if defined(CRT_XGA_PROBE) && !defined(CRT_DIAG_HD_WRAPPER)
  if(h->normalize_source){

@@ -2,12 +2,13 @@
 
 240p/288p output and native analog gamma correction for PS3 AV Multi Out,
 verified on Evilnat 4.93 CEX + Cobra. Current official release:
-**[v1.4.4-rc1](https://github.com/Gabarsolon/ps3-240p/releases/tag/v1.4.4-rc1)**
-(package version **01.44**; the tested build keeps its original `rc1` name).
+**[v1.7.0](https://github.com/Gabarsolon/ps3-240p/releases/tag/v1.7.0)**
+(package version **01.90**).
 
-**CLAIMED (owner):** gamma works together with both 240p and 288p on the tested
-CRT setup. [Current release notes](docs/RELEASE_v1.4.4-rc1.md) and
-[gamma evidence and instructions](docs/GAMMA.md).
+**New in v1.7.0:** PS1 games switch between 240p and 480i by themselves, 240p/288p
+over HDMI, and pixel widths for SNES and Mega Drive emulators.
+[Release notes](docs/RELEASE_v1.7.0.md), [how PS1 switching works](docs/PS1_MODE_SWITCH.md),
+[gamma instructions](docs/GAMMA.md).
 
 <!-- progress:start -->
 ## Progress
@@ -32,20 +33,21 @@ Current feature status (separate from the weighted research estimate):
 | Feature | Status / remaining work | Evidence |
 |---|---|---|
 | 240p / 288p and analog gamma | Released; owner reports success. v1.6.0-dev6 pre-release adds single-SD-family support: dev5 passes the 480i+576i availability gate (PROVEN: owner PAL unit); dev6 falls back to AV head cache invalidation when the other SD family cannot be configured (UNKNOWN until an NTSC/component console reports; fails safe to stock). Wider connector/game coverage and electrical waveform measurement remain open. | [Release and calibration notes](docs/CRT_CALIBRATION.md); [SD results](docs/RELEASE_v1.4.4-rc1.md); [dev6 notes](docs/RELEASE_v1.6.0-dev6.md); [mechanism](docs/SD_SINGLE_FAMILY_240P.md) |
+| PS1 automatic 240p / 480i | Released in v1.7.0. PROVEN (owner console): Gran Turismo 2 PAL and NTSC in ps1_emu, including boot logo, quitting and start with the PS3. UNKNOWN: other games, ps1_netemu, ps1_newemu and other consoles. | [How it works](docs/PS1_MODE_SWITCH.md) |
 | Sysmgr PID compatibility | PROVEN in supplied external log: sysmgr PID 9 and all 54 targets resolved. CLAIMED: CECH-2004A 240p works; switching to ps1_netemu resolves its reported PS1 audio/crop issues. | [PID investigation](docs/SYSMGR_DISCOVERY.md) |
 | HDMI 540p | PROVEN: full XMB picture and receiver-reported progressive output in timed dev19 test. UNKNOWN: HD CRT, component and game compatibility; no permanent enforcement. | [540p prerelease](docs/RELEASE_v1.5.0-dev19.md) |
-| HDMI 240p / 288p | CLAIMED: stock HDMI 480p is visible directly on the owner monitor. PROVEN: timed stock recovery and direct USB-video captures; both OBS and FFmpeg are black through the splitter/capture chain. UNKNOWN: failing link/card behavior and working HDMI 240p/288p; no low-line candidate applied. | [HDMI low-line investigation](docs/HDMI_LOWLINE.md) |
+| HDMI 240p / 288p | Released in v1.7.0. PROVEN (owner, capture card): 1440x240 and 1440x288 progressive. UNKNOWN: other displays and scalers. | [v1.7.0 notes](docs/RELEASE_v1.7.0.md); [earlier investigation](docs/HDMI_LOWLINE.md) |
 | Resolution presets and scaling | PROVEN: previous native PC/XGA XMB tests and revised in-app 1280x768 / 1024x768 previews with stock recovery. Unified five-mode preview/keep controller and GPU handshake pass offline checks. In-app 540p reached software preview but receiver had no signal; a corrected source-height candidate is built, untested. Live keep/enforcement, remaining app presets, scaling, games, component and HEN are unverified; repeated power outages interrupted testing. | [Custom menu development](docs/HDMI_CUSTOM_RESOLUTIONS.md); [PC presets](docs/PC_PRESETS_DEVELOPMENT.md); [XGA](docs/XGA_DEVELOPMENT.md); [aspect research](docs/HD_ASPECT_RESEARCH.md) |
-| HEN diagnostic and port | PROVEN: diagnostic builds and public-only CFW smoke pass. Additional native/gamma/mapping paths inspected offline; no ordinary-HEN 240p/288p route established. Actual HEN runtime untested. | [Alternative paths](docs/HEN_ALTERNATIVE_PATHS.md); [diagnostic scope](docs/HEN_DIAGNOSTIC.md) |
+| HEN diagnostic and port | PROVEN: diagnostic builds and public-only CFW smoke pass. PROVEN (source): plain HEN has no LV1 access and the app stops without writing; with the third-party Frameshift exploit, PS3HEN passes the app's LV1 calls through. CLAIMED (one r/crtgaming user): works on a HEN console after running Frameshift. Not tested by the developer. | [HEN status 2026-12](docs/HEN_STATUS_2026-12.md); [alternative paths](docs/HEN_ALTERNATIVE_PATHS.md); [diagnostic scope](docs/HEN_DIAGNOSTIC.md) |
 | Community compatibility and measurements | CLAIMED: external tester resolves PS1 audio/crop by selecting ps1_netemu; owner reports normal CRT audio. PROVEN: rc1 assets retain their checked digests; the unchanged rc1 build is now the official Latest SD release. UNKNOWN: exact emulator/setup difference, integer scaling and latency. | [PS1 report](docs/PS1_AUDIO_REPORT.md); [rc2 diagnostic](docs/RELEASE_v1.4.4-rc2.md); [tracked requests](docs/DISPLAY_PRESETS_ROADMAP.md#other-community-requests-to-track) |
 | SCART RGB DVD/Blu-ray green picture | PROVEN (owner, 4.93, DVD): the WeebLabs `disc_rgb_fix` plugin (MIT, https://github.com/WeebLabs/RGB-DVD-Patch-for-PS3) keeps AV MULTI RGB; CRT Toolset v1.6.1 bundles it with a menu and a load-at-boot option. Earlier LV1/player patch research did not produce a picture. UNKNOWN: Blu-ray on 4.93. | [SCART RGB DVD](docs/SCART_RGB_DVD.md) |
 
-_Last update: 2026-11-16. v1.6.0-dev6: single-SD-family 240p via AV head cache invalidation (shipped, awaiting NTSC/component test); SCART RGB DVD green-fix research added; stage table re-estimated_
+_Last update: 2026-12-31. v1.7.0 released: PS1 games switch between 240p and 480i automatically_
 <!-- progress:end -->
 
 The progress block is generated from `docs/progress.json`; percentages estimate work, not electrical verification.
 
-## Official SD release: PID compatibility
+## v1.4.4-rc1: PID compatibility
 
 [v1.4.4-rc1](https://github.com/Gabarsolon/ps3-240p/releases/tag/v1.4.4-rc1)
 is now the official SD release, using the unchanged tested package. It
@@ -139,8 +141,10 @@ back to mode 5 both passed, with 576/624 analog readback.
 
 The recovered Gemini procedure and live-switch/reboot distinction are documented
 in [SD mode switching](docs/SD_MODE_SWITCHING.md). The current low-line patch
-requires CFW LV1 access; ordinary HEN is unsupported. See
-[HEN compatibility and upstream evidence](docs/HEN_SUPPORT.md).
+requires LV1 access: CFW/Cobra, or the third-party Frameshift exploit on HEN
+(see the HEN section below). Plain HEN with neither has no LV1 transport. See
+[HEN compatibility and upstream evidence](docs/HEN_SUPPORT.md) and
+[HEN status 2026-12](docs/HEN_STATUS_2026-12.md).
 
 **PROVEN (package metadata):** the app is renamed **CRT Toolset**.
 Its existing title ID is retained so installing the update replaces the old app.
@@ -167,16 +171,39 @@ needed: run `python -B tools/render_menu.py` (host compiler and Pillow required)
 
 ## Install and use
 
-1. Exit CRT Toolset and install **CRT-Toolset.pkg** from [GitHub Releases](https://github.com/Gabarsolon/ps3-240p/releases/latest) through normal XMB Package Manager. Reboot after upgrading to clear old resident helpers/RAM edits, then open **CRT Toolset** (`PS240P001`).
+1. Exit CRT Toolset and install **CRT-Toolset-1.7.0.pkg** from [GitHub Releases](https://github.com/Gabarsolon/ps3-240p/releases/latest) through normal XMB Package Manager. Reboot after upgrading to clear old resident helpers/RAM edits, then open **CRT Toolset** (`PS240P001`).
 2. Select AV Multi Out and start from a supported SD mode.
-3. Test the desired 240p/288p mode, then choose its **Enable enforcement** option, confirm the picture, and return to XMB. Tests restore automatically after 15 seconds unless confirmed.
+3. Choose **Enable 240p** or **Enable 288p**, confirm the picture, and return to XMB. The picture restores automatically after 15 seconds unless confirmed. For PS1 games only, you can skip this: opening the app starts the automatic switching (**PS1 games** menu).
 4. Stock 480i/576i choices stop correction and save the selected default after picture confirmation.
 5. For gamma, open **Gamma / shadow correction**, edit the value, then choose **Test system gamma** and confirm during the countdown. [Instructions](docs/GAMMA.md).
 6. For **240p / NTSC RetroArch**, apply the [SD settings](docs/RETROARCH_SD.md). The included fragment is for the tested 720x480 setup, not a validated PAL preset. The PKG does not edit RetroArch's config.
 
-**PROVEN (implementation):** core timing/enforcement uses CFW LV1 access,
+**PROVEN (implementation):** core timing/enforcement uses LV1 access through
 Cobra/PS3MAPI and native VSH interfaces. Saving boot defaults currently also
-requires webMAN's named-key HTTP interface. Ordinary HEN is unsupported.
+requires webMAN's named-key HTTP interface. On CFW this is Cobra's LV1 access;
+on HEN it requires the third-party Frameshift exploit (HEN section below).
+Plain HEN with no LV1 access degrades safely to "Memory unavailable".
+
+## HEN consoles (via Frameshift)
+
+HEN alone does not give access to LV1, which the 240p/288p timing needs. The
+third-party [Frameshift](https://github.com/sagemono/Frameshift) exploit opens
+that access until the next reboot.
+
+- **CLAIMED (one r/crtgaming user):** CRT Toolset works on a HEN console after
+  running Frameshift. **Not tested by the developer.**
+- **PROVEN (source):** Frameshift adds LV1 peek/poke hypercalls, and PS3HEN
+  passes the app's existing LV1 calls to them. No separate app build is needed.
+- Use retail firmware 4.93 with HEN. The app checks for 4.93 data and refuses to
+  write if it does not match.
+- Run Frameshift again after every boot. It writes nothing to storage.
+- **It can hang the console.** Its author measured about two wins in three
+  launches. A failed launch either does nothing or freezes the PS3 until you
+  turn it off with the power button. Save your work and close games first.
+- **Do not use it on CFW.** CFW already has this access.
+- Frameshift is a separate project, not included here. Use it at your own risk.
+
+Details and tester steps: [HEN status, December 2026](docs/HEN_STATUS_2026-12.md).
 
 **PROVEN (development observation):** remote webMAN installation intermittently
 froze this console; use normal XMB Package Manager. The v1.4.3 helper is byte-identical

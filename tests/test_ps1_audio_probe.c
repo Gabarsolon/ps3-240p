@@ -17,6 +17,10 @@ typedef unsigned long sys_ppu_thread_t;
 static uint64_t clock_us;
 static int writes,restore_blocked,mock_audio_identity,flag,request_present;
 static int collections;
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+static unsigned soft_reboots;
+static void mock_audio_soft_reboot(void){soft_reboots++;}
+#endif
 int ps1_pcm_collect(unsigned sequence){assert(sequence);collections++;return 0;}
 static uint32_t request_data[4],reply_data[4];
 static vsh_video_state current,baseline;
@@ -53,6 +57,9 @@ static void reset(void)
  current.flags=0x1010205;current.format=5;current.pitch=8192;baseline=current;
  atomic_store(&running,1);active=halted=seen=0;deadline=clock_us=0;
  writes=restore_blocked=mock_audio_identity=flag=request_present=collections=0;memset(reply_data,0,sizeof(reply_data));
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+ session_deadline=session_log_at=soft_reboots=0;
+#endif
 }
 static void command(unsigned seq,unsigned action,unsigned value)
 {request_data[0]=MAGIC;request_data[1]=seq;request_data[2]=action;request_data[3]=value;request_present=1;tick();}
@@ -76,5 +83,13 @@ int main(void)
  reset();command(1,99,0);assert(!writes&&reply_data[2]==6);
  reset();flag=1;current.raw[8]=4;command(1,4,0);assert(collections==1&&!writes&&reply_data[2]==5);
  reset();mock_audio_identity=-1;command(1,4,0);assert(!collections&&!writes&&reply_data[2]==6);
+#ifdef CRT_PS1_AUDIO_STOCK_SESSION
+ reset();command(1,5,0);assert(session_deadline==90000000&&writes==1&&reply_data[2]==10);
+ uint64_t boot_deadline=session_deadline;clock_us=20000000;command(2,4,0);
+ assert(collections==1&&writes==1&&session_deadline==boot_deadline);
+ request_present=0;clock_us=boot_deadline;tick();assert(soft_reboots==1&&writes==1&&halted);
+ reset();command(1,5,0);command(2,3,0);assert(soft_reboots==1&&writes==1);
+ reset();command(1,5,0);request_present=0;atomic_store(&running,0);tick();assert(soft_reboots==1);
+#endif
  puts("PASS: audio stock control inspection, timeout, disconnected client, cancellation, failed recovery and denied preconditions");
 }

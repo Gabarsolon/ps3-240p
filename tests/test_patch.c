@@ -105,9 +105,21 @@ static void is_stock(void)
 static int avail(void *u,unsigned id){(void)u;if(id==1||id==2)return hd_avail;assert(id==4||id==5);return unavailable?unavailable:1;}
 static int video(void *u,unsigned id)
 {(void)u;assert(video_calls<16);calls[video_calls++]=id;return video_calls==fail_video_call?-1:0;}
-static int reasserts,fail_reassert;static uint64_t reassert_flags;
+static int reasserts,fail_reassert;static uint64_t reassert_flags,reassert_seen;
+/* An HDMI 480p head (VID 5) and an AV MULTI head (VID 10), both active. */
+static void two_heads(int hdmi,const uint64_t *analog_raster,int pal)
+{
+ patch_cached_video v;
+ for(int h=0;h<2;h++){
+  for(int i=0;i<7;i++)put64(physical(0xa0023f88+(unsigned)h*56+(unsigned)i*8),h!=hdmi?analog_raster[i]:i==2?(UINT64_C(479)<<32)|524:i==6?UINT64_C(0x10000)<<32:0);
+  put64(physical(0xa0023ff8+(unsigned)h*40+8),((uint64_t)(h==hdmi?5:10)<<32)|720);
+  put64(physical(0xa0023ff8+(unsigned)h*40+16),((uint64_t)(h!=hdmi&&pal?576:480)<<32)|3072);
+ }
+ put64(c.video_address[26],(UINT64_C(2)<<32)|2);
+ assert(!patch_read_cached_video(&c,&v)&&v.head[0].state==2&&v.head[1].state==2);
+}
 /* Emulates the AV mode-setter re-validating the head flag when reached. */
-static int reassert_mock(void *u,unsigned id){(void)u;assert(id==4||id==5);reasserts++;if(reassert_flags)put64(c.video_address[26],reassert_flags);return fail_reassert?-1:0;}
+static int reassert_mock(void *u,unsigned id){(void)u;assert(id==4||id==5);reasserts++;reassert_seen=get(NULL,c.video_address[26]);if(reassert_flags)put64(c.video_address[26],reassert_flags);return fail_reassert?-1:0;}
 static switch_flow flow(void)
 {switch_flow f={0};f.patch=&c;f.available=avail;f.configure=video;return f;}
 int main(void)
@@ -142,6 +154,35 @@ int main(void)
   setup();for(int i=0;i<8;i++)put64(i?sites[i]:physical(sites[0]),stock[i]);put64(0x225238,1);
   assert(!patch_resolve(&c)&&!c.presets_ready&&c.words==PATCH_WORDS+7);
   assert(patch_set_snes_width(&c,0)==0);assert(patch_resolve(&c)==-1);
+  /* Arcade 384: same sites, 480-byte (120 px) scanout offset, 6 ticks/pixel.
+   * Any kept preset can be replaced by the other one or by the normal
+   * candidate, for both families, without a reboot. */
+  static const uint64_t arcade[8]={UINT64_C(0x3b800b3f69490001),UINT64_C(0x801d0004300001e0),UINT64_C(0x801d0004300001e0),
+   UINT64_C(0x817d0004316b01e0),UINT64_C(0x314a01e0e9029020),UINT64_C(0x80090014300001e0),UINT64_C(0x4bfffe4c314a01e0),UINT64_C(0x800b0004300001e0)};
+  const uint64_t *const want[3]={stock,snes,arcade};
+  const uint64_t word1[3]={UINT64_C(0x0000000400000b40),UINT64_C(0x0000000500000e11),UINT64_C(0x00000006000010e1)};
+  for(int from=0;from<6;from++)for(int to=0;to<6;to++){
+   setup();for(int i=0;i<8;i++)put64(addr[i],stock[i]);
+   for(int step=0;step<2;step++){
+    int id=step?to:from,preset=id%3,pal=id/3;
+    memset(&c,0,sizeof(c));c.read=get;c.write=set;
+    if(preset==1)assert(!patch_set_snes_width(&c,pal));
+    if(preset==2)assert(!patch_set_arcade_width(&c,pal));
+    assert(!patch_resolve(&c)&&c.presets_ready&&c.words==PATCH_WORDS+8);
+    assert(!patch_snapshot(&c));
+    if(step){ /* Undo returns to exactly the kept preset. */
+     assert(!patch_apply(&c,pal)&&!patch_undo(&c));
+     for(int i=0;i<8;i++)assert(get(NULL,addr[i])==want[from%3][i]);
+    }
+    assert(!patch_apply(&c,pal)&&patch_state(&c,pal)==STATE_PATCHED);
+    for(int i=0;i<8;i++)assert(get(NULL,addr[i])==want[preset][i]);
+    for(int p=0;p<4;p++)assert(get(NULL,c.address[p*10+1])==(p/2==pal?word1[preset]:word1[0]));
+    assert(get(NULL,c.address[PAL_SPECIAL_META_INDEX+1])==(pal?word1[preset]:word1[0]));
+   }
+   assert(!patch_restore(&c));for(int i=0;i<8;i++)assert(get(NULL,addr[i])==stock[i]);
+  }
+  /* Geometry behind the constants: window filled, crop centred, scaler on. */
+  assert(480*6==0xb3f+1&&(720-480)/2*4==0x1e0&&(word1[2]&0xffffffffu)/6>=720&&(word1[2]&0xffffffffu)!=720*6);
  }
  /* Aux whitelist and full raster override. */
  setup();assert(patch_set_aux(&c,0x80039000u,1)==-1);
@@ -327,6 +368,21 @@ int main(void)
  assert(!switch_begin(&f,1,5,1));
  assert(f.pending&&reasserts==1&&video_calls==2&&calls[0]==4&&calls[1]==5); /* fallback flip */
  assert(!switch_revert(&f));is_stock();
+ /* HDMI stays marked active on head 0 while AV MULTI is live on head 1, for
+  * 480i and 576i, stock or already 240p/288p (owner log, 2026-12-31). */
+ for(int family=0;family<2;family++)for(int low=0;low<2;low++){
+  setup();f=flow();f.reassert=reassert_mock;reasserts=0;fail_reassert=0;
+  const uint64_t *live=(low?c.candidate:c.stock)+(family?33:13);
+  two_heads(0,live,family);
+  assert(patch_active_head(&c)==-1&&patch_analog_head(&c)==1);
+  reassert_flags=(UINT64_C(2)<<32)|2;
+  (void)switch_begin(&f,family,family?5:4,1);
+  assert(reasserts==1&&reassert_seen==UINT64_C(2)<<32); /* only AV MULTI cleared */
+  assert(patch_head_reprogrammed(&c));
+  assert(!patch_invalidate_head(&c,1)&&!patch_head_reprogrammed(&c)); /* HDMI does not count */
+ }
+ /* The reverse assignment is still recognized by its SD timing. */
+ setup();two_heads(1,c.stock+13,0);assert(patch_analog_head(&c)==0);
  /* A failed return to the target mode stays fatal and reverts to stock. */
  setup();f=flow();fail_video_call=2;assert(switch_begin(&f,1,5,1)==-1&&!f.pending);is_stock();
  setup();f=flow();assert(!switch_begin(&f,1,5,1));fail_video_call=4;

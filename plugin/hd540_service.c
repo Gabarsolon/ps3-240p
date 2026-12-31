@@ -3,7 +3,8 @@
 #define TRANSITION_US UINT64_C(5000000)
 #define TEST_US ((uint64_t)HD540_TEST_SECONDS*UINT64_C(1000000))
 /* The custom edition keeps stock AVI, so the AVI-zero control is no prerequisite. */
-#ifdef CRT_CUSTOM_HDMI
+#if defined(CRT_CUSTOM_HDMI) || defined(CRT_HD540_COMPONENT)
+/* Component output has no HDMI AVI packet to control. */
 #define HD540_TEST_NEEDS_AVI_CONTROL 0
 #else
 #define HD540_TEST_NEEDS_AVI_CONTROL 1
